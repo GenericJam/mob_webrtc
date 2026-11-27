@@ -91,6 +91,43 @@ end
       cflags: cflags.(:mob_webrtc_srtp),
       nm_symbol: "mob_webrtc_srtp_nif_init",
       prebuilt: prebuilt.("libsrtp2.a")
+    },
+    # H264 decode into MobWebrtc.VideoView (src/mob_webrtc_video_nif.erl).
+    # iOS: the ObjC NIF (per-view-id VTDecompressionSession decoders) and the
+    # UIView hosting their AVSampleBufferDisplayLayer, one archive.
+    %{
+      module: :mob_webrtc_video_nif,
+      lang: :cpp_archive,
+      platform: :ios,
+      isolate_symbols: true,
+      sources: [
+        "priv/native/ios/mob_webrtc_video_nif.m",
+        "priv/native/ios/MobWebrtcVideoLayerView.m"
+      ],
+      includes: ["priv/native/ios"],
+      cflags: [
+        "-fobjc-arc",
+        "-O2",
+        "-fno-common",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-DSTATIC_ERLANG_NIF_LIBNAME=mob_webrtc_video_nif"
+      ],
+      nm_symbol: "mob_webrtc_video_nif_nif_init"
     }
-  ]
+  ],
+  ui_components: [
+    %{
+      tag: "VideoView",
+      atom: :video_view,
+      props: [:id, :width, :height],
+      # Registry key = Elixir module name, dots → underscores (the
+      # Mob.Component convention).
+      ios: %{view_module: "MobWebrtc_VideoView", swift_struct: "MobWebrtcVideoView"}
+    }
+  ],
+  ios: %{
+    frameworks: ["VideoToolbox", "CoreMedia", "CoreVideo", "AVFoundation"],
+    swift_files: ["priv/native/ios/MobWebrtcVideoView.swift"]
+  }
 }
