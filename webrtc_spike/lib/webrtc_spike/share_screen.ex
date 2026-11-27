@@ -1,21 +1,25 @@
 defmodule WebrtcSpike.ShareScreen do
   @moduledoc """
-  One end of a `mob_webrtc` screen share: either it sends this device's screen
-  (`mob_screencast`'s H264) or it receives another device's.
+  One end of a `mob_webrtc` call: either it sends this device's screen
+  (`mob_screencast`'s H264) and audio (`MobWebrtc.Audio`: the microphone or a
+  test tone), or it receives another device's, showing the video in a
+  `MobWebrtc.VideoView` and playing the audio.
 
   Signaling arrives over dist at the process registered as
   `:webrtc_share_screen`, from a relay on the Mac:
 
-    * `{:viewer, relay}` makes this device the sender. It sends
-      `{:offer, description}` to `relay` and starts capture once connected.
-      `viewer/screencast_viewer.exs` (to a browser) and
-      `viewer/phone_relay.exs` (to another phone) both start it this way.
+    * `{:viewer, relay}` or `{:viewer, relay, opts}` makes this device the
+      sender (`opts[:source]`: `:mic` or `{:tone, hz}`, default
+      `{:tone, 440}`). It sends `{:offer, description}` to `relay` and starts
+      capture once connected. `viewer/screencast_viewer.exs` (to a browser)
+      and `viewer/phone_relay.exs` (to another phone) start it this way.
     * `{:watch, relay, offer}` makes it the receiver. It answers with
-      `{:answer, description}` and shows what arrives, once a second.
+      `{:answer, description}`, feeds the remote video track to the view and
+      the remote audio track to the speaker, and shows what each decoder
+      reports once a second.
 
   Both ends send `{:candidate, candidate}` to `relay` and take
-  `{:candidate, candidate}` from it. `MobWebrtc.status/0` counts packets and
-  frames either way.
+  `{:candidate, candidate}` from it.
   """
 
   use Mob.Screen
@@ -30,40 +34,71 @@ defmodule WebrtcSpike.ShareScreen do
        role: nil,
        status: :waiting_for_peer,
        capture: nil,
+       source: nil,
        relay: nil,
        peer: nil,
-       track: nil,
-       received: nil,
+       video_track: nil,
+       audio_track: nil,
+       video: nil,
+       audio: nil,
+       received: %{},
        ticker: nil
      )}
   end
 
   def render(assigns) do
     ~MOB"""
-    <Column background={:background} padding={:space_lg} fill_width={true}>
+    <Column background={:background} padding={:space_md} fill_width={true}>
       <Text text="Screen share" text_size={:xl} text_color={:on_surface} />
-      <Spacer size={12} />
       <Text text={"Role: #{assigns.role || "none yet"}"} text_color={:on_surface} />
       <Text text={"Connection: #{assigns.status}"} text_color={:primary} />
-      <Text text={detail(assigns)} text_color={:on_surface} />
+      {details(assigns)}
     </Column>
     """
   end
 
-  defp detail(%{role: :receiving, received: nil}), do: "Received: nothing yet"
+  defp details(%{role: :receiving} = assigns) do
+    ~MOB"""
+    <Column fill_width={true}>
+      <Text text={video_line(assigns.received[:video])} text_color={:on_surface} />
+      <Text text={audio_line(assigns.received[:audio])} text_color={:on_surface} />
+      {MobWebrtc.video_view(id: :remote, width: 300, height: 540)}
+    </Column>
+    """
+  end
 
-  defp detail(%{role: :receiving, received: r}),
-    do: "Received: #{r.frames} frames, #{r.packets} packets, #{div(r.bytes, 1024)} KB"
+  defp details(assigns) do
+    ~MOB"""
+    <Column fill_width={true}>
+      <Text text={"Capture: #{assigns.capture || "off"}"} text_color={:on_surface} />
+      <Text text={"Audio: #{source_label(assigns.source)}"} text_color={:on_surface} />
+    </Column>
+    """
+  end
 
-  defp detail(assigns), do: "Capture: #{assigns.capture || "off"}"
+  defp video_line(%{frames_decoded: n, width: w, height: h}),
+    do: "Video: #{n} frames decoded, #{w}x#{h}"
 
-  # A new relay (a browser reload, a fresh phone pairing) replaces the old peer,
-  # so the old one's late events can't overwrite the new one's state.
-  def handle_info({:viewer, relay}, socket) do
-    close_peer(socket)
+  defp video_line(_), do: "Video: waiting"
 
+  defp audio_line(%{decoded_packets: n, rx_freq_hz: hz, played_frames: played}),
+    do: "Audio: #{n} packets, #{round(hz)} Hz, #{div(played, 48)} ms played"
+
+  defp audio_line(_), do: "Audio: waiting"
+
+  defp source_label({:tone, hz}), do: "tone #{hz} Hz"
+  defp source_label(:mic), do: "microphone"
+  defp source_label(nil), do: "off"
+
+  # A new relay (a browser reload, a fresh phone pairing) replaces the old
+  # call, so the old peer's late events can't overwrite the new one's state.
+  def handle_info({:viewer, relay}, socket), do: handle_info({:viewer, relay, []}, socket)
+
+  def handle_info({:viewer, relay, opts}, socket) do
+    socket = end_call(socket)
     {:ok, peer} = MobWebrtc.start_peer(video_codec: :h264)
-    {:ok, track} = MobWebrtc.add_track(peer, :video)
+    {:ok, video_track} = MobWebrtc.add_track(peer, :video)
+    {:ok, audio_track} = MobWebrtc.add_track(peer, :audio)
     {:ok, offer} = MobWebrtc.create_offer(peer)
     :ok = MobWebrtc.set_local_description(peer, offer)
     send(relay, {:offer, offer})
@@ -73,33 +108,28 @@ defmodule WebrtcSpike.ShareScreen do
        role: :sending,
        relay: relay,
        peer: peer,
-       track: track,
+       video_track: video_track,
+       audio_track: audio_track,
+       source: Keyword.get(opts, :source, {:tone, 440}),
        status: :negotiating
      )}
   end
 
   def handle_info({:watch, relay, offer}, socket) do
-    close_peer(socket)
-
+    socket = socket |> end_call() |> stop_capture()
     {:ok, peer} = MobWebrtc.start_peer(video_codec: :h264)
     :ok = MobWebrtc.set_remote_description(peer, offer)
     {:ok, answer} = MobWebrtc.create_answer(peer)
     :ok = MobWebrtc.set_local_description(peer, answer)
     send(relay, {:answer, answer})
-    ticker = socket.assigns.ticker || start_ticker()
 
-    # A device that was sending stops capturing: otherwise its screen keeps
-    # being recorded (Android's cast indicator stays on) with nowhere to go.
     {:noreply,
-     socket
-     |> stop_capture()
-     |> Socket.assign(
+     Socket.assign(socket,
        role: :receiving,
        relay: relay,
        peer: peer,
-       track: nil,
-       received: nil,
-       ticker: ticker,
+       received: %{},
+       ticker: socket.assigns.ticker || start_ticker(),
        status: :negotiating
      )}
   end
@@ -114,15 +144,13 @@ defmodule WebrtcSpike.ShareScreen do
     {:noreply, socket}
   end
 
-  # Received counts come from the peer once a second; a re-render per packet
-  # would cost hundreds of renders a second.
-  def handle_info(:tick, %{assigns: %{peer: peer}} = socket) when is_pid(peer) do
-    received =
-      peer
-      |> MobWebrtc.Peer.info()
-      |> Map.fetch!(:tracks)
-      |> Map.values()
-      |> Enum.find(&(&1.direction == :receive and &1.kind == :video))
+  # What the decoders report, once a second; a re-render per packet would
+  # cost hundreds of renders a second.
+  def handle_info(:tick, %{assigns: %{role: :receiving}} = socket) do
+    received = %{
+      video: socket.assigns.video && MobWebrtc.Video.stats(socket.assigns.video),
+      audio: socket.assigns.audio && MobWebrtc.Audio.stats(socket.assigns.audio)
+    }
 
     {:noreply, Socket.assign(socket, :received, received)}
   end
@@ -141,17 +169,25 @@ defmodule WebrtcSpike.ShareScreen do
         {:screencast, :frame, %{bytes: access_unit, timestamp_ms: timestamp_ms}},
         %{assigns: %{role: :sending}} = socket
       ) do
-    MobWebrtc.send_h264(socket.assigns.peer, socket.assigns.track, access_unit, timestamp_ms)
+    MobWebrtc.send_h264(
+      socket.assigns.peer,
+      socket.assigns.video_track,
+      access_unit,
+      timestamp_ms
+    )
+
     {:noreply, socket}
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
-  defp close_peer(%{assigns: %{peer: peer}}) when is_pid(peer) do
-    if Process.alive?(peer), do: MobWebrtc.close(peer)
-  end
+  defp end_call(socket) do
+    for pid <- [socket.assigns.audio, socket.assigns.video, socket.assigns.peer],
+        is_pid(pid) and Process.alive?(pid),
+        do: GenServer.stop(pid)
 
-  defp close_peer(_socket), do: :ok
+    Socket.assign(socket, peer: nil, audio: nil, video: nil)
+  end
 
   defp stop_capture(%{assigns: %{capture: nil}} = socket), do: socket
 
@@ -168,21 +204,41 @@ defmodule WebrtcSpike.ShareScreen do
     {:noreply, socket}
   end
 
-  # Capture starts once per screen; a reconnecting viewer reuses it rather than
-  # asking the user to consent again.
-  defp peer_event(
-         {:connection_state, :connected},
-         %{assigns: %{role: :sending, capture: nil}} = socket
-       ) do
-    socket
-    |> MobScreencast.start_stream(bitrate: 2_000_000, max_size: 1280)
-    |> Socket.assign(status: :connected, capture: :asking)
-    |> then(&{:noreply, &1})
+  # The receiver learns the remote tracks here and gives each its sink.
+  defp peer_event({:track, %{id: id, kind: :video}}, %{assigns: %{role: :receiving}} = socket) do
+    {:ok, video} = MobWebrtc.Video.start_link(peer: socket.assigns.peer, track: id, view: :remote)
+    {:noreply, Socket.assign(socket, :video, video)}
   end
 
-  defp peer_event({:connection_state, :connected}, %{assigns: %{role: :sending}} = socket) do
-    MobScreencast.request_keyframe()
-    {:noreply, Socket.assign(socket, :status, :connected)}
+  defp peer_event({:track, %{id: id, kind: :audio}}, %{assigns: %{role: :receiving}} = socket) do
+    {:ok, audio} = MobWebrtc.Audio.start_link(peer: socket.assigns.peer, receive_track: id)
+    {:noreply, Socket.assign(socket, :audio, audio)}
+  end
+
+  # The sender starts capture and audio once connected. Capture starts once per
+  # screen; a reconnecting viewer reuses it rather than asking for consent again.
+  defp peer_event(
+         {:connection_state, :connected},
+         %{assigns: %{role: :sending, audio: nil}} = socket
+       ) do
+    {:ok, audio} =
+      MobWebrtc.Audio.start_link(
+        peer: socket.assigns.peer,
+        send_track: socket.assigns.audio_track,
+        source: socket.assigns.source
+      )
+
+    socket = Socket.assign(socket, status: :connected, audio: audio)
+
+    if socket.assigns.capture do
+      MobScreencast.request_keyframe()
+      {:noreply, socket}
+    else
+      socket
+      |> MobScreencast.start_stream(bitrate: 2_000_000, max_size: 1280)
+      |> Socket.assign(:capture, :asking)
+      |> then(&{:noreply, &1})
+    end
   end
 
   defp peer_event({:connection_state, state}, socket),

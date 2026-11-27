@@ -39,6 +39,7 @@ extern fn crypto_nif_init() callconv(.c) ?*anyopaque;
 extern fn mob_nif_nif_init() callconv(.c) ?*anyopaque;
 extern fn mob_webrtc_dtls_nif_init() callconv(.c) ?*anyopaque;
 extern fn mob_webrtc_srtp_nif_init() callconv(.c) ?*anyopaque;
+extern fn mob_webrtc_video_nif_nif_init() callconv(.c) ?*anyopaque;
 extern fn mob_webrtc_audio_nif_nif_init() callconv(.c) ?*anyopaque;
 extern fn mob_screencast_nif_nif_init() callconv(.c) ?*anyopaque;
 extern fn mob_audio_io_nif_nif_init() callconv(.c) ?*anyopaque;
@@ -79,6 +80,7 @@ const base_nifs = [_]ErtsStaticNif{
     .{ .nif_init = mob_nif_nif_init, .is_builtin = 0, .nif_mod = THE_NON_VALUE, .entry = null },
     .{ .nif_init = mob_webrtc_dtls_nif_init, .is_builtin = 0, .nif_mod = THE_NON_VALUE, .entry = null },
     .{ .nif_init = mob_webrtc_srtp_nif_init, .is_builtin = 0, .nif_mod = THE_NON_VALUE, .entry = null },
+    .{ .nif_init = mob_webrtc_video_nif_nif_init, .is_builtin = 0, .nif_mod = THE_NON_VALUE, .entry = null },
     .{ .nif_init = mob_webrtc_audio_nif_nif_init, .is_builtin = 0, .nif_mod = THE_NON_VALUE, .entry = null },
     .{ .nif_init = mob_screencast_nif_nif_init, .is_builtin = 0, .nif_mod = THE_NON_VALUE, .entry = null },
     .{ .nif_init = mob_audio_io_nif_nif_init, .is_builtin = 0, .nif_mod = THE_NON_VALUE, .entry = null },

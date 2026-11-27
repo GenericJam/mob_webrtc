@@ -8,8 +8,8 @@ defmodule MobWebrtc.Video do
       MobWebrtc.video_view(id: :remote, width: 320, height: 568)
 
   It takes the track's RTP from the peer (`MobWebrtc.route/3`), rebuilds
-  Annex-B access units (`ex_webrtc`'s H264 depayloader, a frame per marker
-  bit) and hands each to the view's native decoder. When the decoder needs a
+  Annex-B access units (`MobWebrtc.H264.depayload/3`, a frame per marker bit)
+  and hands each to the view's native decoder. When the decoder needs a
   keyframe (it joined mid-stream, or a frame failed) it asks the sender for one
   over RTCP, at most once a second.
 
@@ -18,9 +18,6 @@ defmodule MobWebrtc.Video do
   """
 
   use GenServer
-
-  alias ExWebRTC.RTP.Depayloader
-  alias ExWebRTC.RTPCodecParameters
 
   @keyframe_interval_ms 1_000
 
@@ -39,12 +36,7 @@ defmodule MobWebrtc.Video do
     :ok = MobWebrtc.route(peer, track, self())
     Process.monitor(peer)
 
-    {:ok, depayloader} =
-      Depayloader.new(%RTPCodecParameters{
-        payload_type: 96,
-        mime_type: "video/H264",
-        clock_rate: 90_000
-      })
+    depayloader = MobWebrtc.H264.depayloader()
 
     {:ok,
      %{
@@ -62,11 +54,16 @@ defmodule MobWebrtc.Video do
 
   @impl true
   def handle_info({:mob_webrtc, peer, {:rtp, _track, _rid, packet}}, %{peer: peer} = state) do
-    {nal, depayloader} = Depayloader.depayload(state.depayloader, packet)
-    nals = if nal, do: [nal | state.nals], else: state.nals
-    state = %{state | depayloader: depayloader, nals: nals}
+    {nals, depayloader} =
+      MobWebrtc.H264.depayload(state.depayloader, packet.payload, packet.sequence_number)
 
-    if packet.marker, do: {:noreply, frame(state, packet.timestamp)}, else: {:noreply, state}
+    next = %{
+      state
+      | depayloader: depayloader,
+        nals: Enum.reduce(nals, state.nals, &[<<0, 0, 0, 1, &1::binary>> | &2])
+    }
+
+    if packet.marker, do: {:noreply, frame(next, packet.timestamp)}, else: {:noreply, next}
   end
 
   def handle_info({:DOWN, _ref, :process, peer, _reason}, %{peer: peer} = state),

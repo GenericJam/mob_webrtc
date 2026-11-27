@@ -41,6 +41,39 @@ defmodule MobWebrtc.H264Test do
     assert H264.payloads(<<1, 2, 3>>) == []
   end
 
+  describe "depayload/3" do
+    defp packets(au, max \\ 1_200) do
+      au
+      |> H264.payloads(max)
+      |> Enum.with_index(65_534)
+      |> Enum.map(fn {p, seq} -> {p, seq &&& 0xFFFF} end)
+    end
+
+    defp depayload_all(pkts) do
+      {nals, _} =
+        Enum.flat_map_reduce(pkts, H264.depayloader(), fn {payload, seq}, state ->
+          H264.depayload(state, payload, seq)
+        end)
+
+      nals
+    end
+
+    test "rebuilds every NAL unit whole, header byte included, across a sequence wrap" do
+      assert depayload_all(packets(au([@sps, @pps, @idr]))) == [@sps, @pps, @idr]
+    end
+
+    test "unpacks STAP-A aggregates" do
+      stap = <<0x78, byte_size(@sps)::16, @sps::binary, byte_size(@pps)::16, @pps::binary>>
+      assert depayload_all([{stap, 1}]) == [@sps, @pps]
+    end
+
+    test "drops a fragmented NAL unit that lost a packet or never saw its start" do
+      [sps, pps, fu1, _fu2_lost, fu3] = packets(au([@sps, @pps, @idr]))
+      assert depayload_all([sps, pps, fu1, fu3]) == [@sps, @pps]
+      assert depayload_all([fu3]) == []
+    end
+  end
+
   describe "send_h264 on a peer" do
     test "marks the last packet of each frame, continues sequence numbers, 90 kHz timestamps" do
       {:ok, peer} = MobWebrtc.start_peer(engine: MobWebrtc.Engine.Fake)

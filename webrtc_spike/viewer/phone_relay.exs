@@ -1,16 +1,25 @@
-# Connects two Mob devices peer to peer: the sender's screen streams straight to
-# the receiver over WebRTC. This script only relays signaling (offer, answer,
-# ICE candidates) over dist; media goes device to device.
+# Connects two Mob devices peer to peer: the sender's screen and audio stream
+# straight to the receiver over WebRTC. This script only relays signaling
+# (offer, answer, ICE candidates) over dist; media goes device to device.
 #
 #   mix mob.connect --no-iex
 #   elixir --name relay@127.0.0.1 --erl "-hidden" -S mix run --no-start \
-#     viewer/phone_relay.exs <sender node> <receiver node>
+#     viewer/phone_relay.exs <sender node> <receiver node> [mic | <tone Hz>]
 #
-# Both devices run WebrtcSpike.ShareScreen. The sender asks for screen-capture
-# consent once the peers connect.
+# The audio source defaults to a 440 Hz tone. Both devices run
+# WebrtcSpike.ShareScreen. The sender asks for screen-capture consent once the
+# peers connect.
 
 Node.set_cookie(MobDev.DistCookie.for_project!())
-[sender, receiver] = Enum.map(System.argv(), &String.to_atom/1)
+
+{sender, receiver, source} =
+  case System.argv() do
+    [s, r] -> {s, r, {:tone, 440}}
+    [s, r, "mic"] -> {s, r, :mic}
+    [s, r, hz] -> {s, r, {:tone, String.to_integer(hz)}}
+  end
+  |> then(fn {s, r, src} -> {String.to_atom(s), String.to_atom(r), src} end)
+
 true = Node.connect(sender)
 true = Node.connect(receiver)
 
@@ -41,6 +50,6 @@ end
 
 receiver_side = spawn_link(fn -> Relay.from_receiver(sender) end)
 sender_side = spawn_link(fn -> Relay.from_sender(receiver, receiver_side) end)
-send({:webrtc_share_screen, sender}, {:viewer, sender_side})
+send({:webrtc_share_screen, sender}, {:viewer, sender_side, source: source})
 IO.puts("relaying #{sender} -> #{receiver}")
 Process.sleep(:infinity)
