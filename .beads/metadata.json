@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "webrtc",
+  "project_id": "8c1f1264-e99b-4c5b-988f-f99ed0e63464"
+}
