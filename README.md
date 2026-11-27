@@ -18,8 +18,8 @@ playout, which this plugin doesn't provide; see the design record in mob,
 # mix.exs
 {:mob_webrtc, github: "GenericJam/mob_webrtc"}
 
-# mob.exs
-config :mob, :plugins, [:mob_webrtc]
+# mob.exs (mob_audio_io comes with mob_webrtc; MobWebrtc.Audio plays and records through it)
+config :mob, :plugins, [:mob_webrtc, :mob_audio_io]
 ```
 
 Then `mix mob.plugin.trust mob_webrtc` and `mix mob.deploy --native`.
@@ -29,10 +29,12 @@ The native build needs:
 - **mob_dev with `cpp_archive` `isolate_symbols`.** Both NIFs carry
   unifex-generated code with the same global names, so each is linked into one
   object that exports only its init symbol.
-- **The prebuilt bundle** (libssl and libsrtp2 for every target ABI, plus
-  headers), pinned by sha256 in `priv/mob_plugin.exs`. Until it's published,
+- **The prebuilt bundle** (libssl, libsrtp2 and libopus for every target ABI,
+  plus headers), pinned by sha256 in `priv/mob_plugin.exs`. Until it's published,
   point the build at a local copy: `MOB_PLUGIN_PREBUILT_DIR=<dir with the
   tarball>`. `scripts/build_prebuilt.sh` rebuilds it reproducibly.
+- **mob_dev's iOS link check allowing another plugin's C interface**: the
+  audio NIF calls mob_audio_io's `mai_register` (beads `webrtc-a9t.6`).
 - **OpenSSL for the host build.** `ex_dtls` compiles its host NIF at
   `mix compile` through `pkg-config openssl`.
 
@@ -63,6 +65,7 @@ full message and error list is in `MobWebrtc`'s moduledoc.
 |--|--|--|--|
 | Peers, ICE, DTLS-SRTP, RTP | ✓ | ✓ | ✓ with host NIFs |
 | Data channels | ✗ (`ex_sctp` not built) | ✗ | ✗ |
+| Opus audio (`MobWebrtc.Audio`) | ✓ | ✓ | ✗ (`{:error, :nif_not_loaded}`) |
 
 ## For agents
 
@@ -70,6 +73,9 @@ full message and error list is in `MobWebrtc`'s moduledoc.
   every peer's connection state and per-track packet, byte and frame counts.
 - `MobWebrtc.SelfTest` (`mix mob.selftest`): NIFs loaded, DTLS-SRTP handshake,
   SRTP round trip, and a two-peer loopback over the device's real UDP.
+- `MobWebrtc.Audio.stats/1`: Opus packets encoded and decoded, frames played,
+  underruns, and the level and dominant frequency (`rx_freq_hz`) of the last
+  second received, so a `source: {:tone, hz}` sender can be heard and proved.
 - `MobWebrtc.Engine.Fake` for host tests (`start_peer(engine: MobWebrtc.Engine.Fake)`);
   `MobWebrtc.Engine.Fake.emit/2` plays the remote side.
 - Logs are prefixed `[mob_webrtc]`.
