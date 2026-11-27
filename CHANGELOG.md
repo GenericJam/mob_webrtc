@@ -12,3 +12,9 @@
   instead of an RSA-2048 key per peer.
 - `MobWebrtc.status/0` readback, `MobWebrtc.SelfTest`, and
   `MobWebrtc.Engine.Fake` for host tests.
+- Android: `mob_webrtc_video_nif` decodes H264 access units with a
+  `MediaCodec` decoder per view id (Zig JNI NIF, Kotlin
+  `io.mob.webrtc.MobWebrtcVideoBridge`) into the `SurfaceView` of
+  `MobWebrtc.VideoView` (`MobWebrtc_VideoView`), aspect-fit. Frames before an
+  IDR, after a decode error, a surface change or an input-queue overflow are
+  dropped, counted and flagged `needs_keyframe`.

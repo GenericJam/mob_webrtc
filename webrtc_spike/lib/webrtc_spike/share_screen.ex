@@ -145,6 +145,10 @@ defmodule WebrtcSpike.ShareScreen do
     {:noreply, socket}
   end
 
+  # `viewer/video_push.exs` opens the decoder test screen this way.
+  def handle_info(:video_test, socket),
+    do: {:noreply, Socket.push_screen(socket, WebrtcSpike.VideoTestScreen)}
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   defp close_peer(%{assigns: %{peer: peer}}) when is_pid(peer) do

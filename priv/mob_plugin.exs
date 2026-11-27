@@ -91,6 +91,29 @@ end
       cflags: cflags.(:mob_webrtc_srtp),
       nm_symbol: "mob_webrtc_srtp_nif_init",
       prebuilt: prebuilt.("libsrtp2.a")
+    },
+    # H264 decode and render (mob_webrtc_video_nif), Android: a Zig JNI
+    # forwarder to MediaCodec decoders in the Kotlin bridge below.
+    %{
+      module: :mob_webrtc_video_nif,
+      native_dir: "priv/native/jni",
+      lang: :zig,
+      platform: :android
     }
-  ]
+  ],
+  ui_components: [
+    %{
+      tag: "VideoView",
+      atom: :video_view,
+      props: [:id, :width, :height],
+      # composable is the registry key (MobWebrtc.VideoView, dots →
+      # underscores); factory opts into mob_dev's generated registration,
+      # qualified with the bridge package.
+      android: %{composable: "MobWebrtc_VideoView", factory: "MobWebrtcVideoView"}
+    }
+  ],
+  android: %{
+    bridge_kt: "priv/native/android/MobWebrtcVideoBridge.kt",
+    bridge_class: "io.mob.webrtc.MobWebrtcVideoBridge"
+  }
 }
