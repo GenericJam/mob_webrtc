@@ -4,3 +4,20 @@
 *.db
 .beads-credential-key
 .beads/proxieddb/
+
+# Native build outputs (rebuilt by scripts/build_prebuilt.sh)
+/_native/
+/str0m_probe/target/
+
+# Elixir (plugin package)
+/_build/
+/cover/
+/deps/
+/doc/
+erl_crash.dump
+*.ez
+mob_webrtc-*.tar
+/tmp/
+# The signature is made fresh by .github/workflows/release.yml on every
+# release, so it is never committed. priv/mob_plugin.pub IS committed.
+priv/mob_plugin.sig

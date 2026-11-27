@@ -1,0 +1,110 @@
+defmodule MobWebrtc.Engine.ExWebRTC do
+  @moduledoc """
+  `ex_webrtc` as a `MobWebrtc.Engine`: the protocol stack in Elixir, with
+  DTLS and SRTP in the static `ex_dtls` / `ex_libsrtp` NIFs. Every peer uses
+  the app's one key and certificate from `MobWebrtc.KeyCert`.
+
+  Options passed to `start_link/1`: `:ice_servers` (default `[]`, host
+  candidates only; pass STUN/TURN servers for peers off the local network)
+  and `:video_codec` (`:h264` pins H264 packetization mode 1).
+  """
+
+  @behaviour MobWebrtc.Engine
+
+  alias ExRTCP.Packet.PayloadFeedback.PLI
+  alias ExWebRTC.{ICECandidate, MediaStreamTrack, PeerConnection, SessionDescription}
+  alias ExWebRTC.PeerConnection.Configuration
+
+  @impl true
+  def start_link(opts) do
+    with {:ok, key_cert} <- MobWebrtc.KeyCert.get() do
+      opts
+      |> Keyword.take([:ice_servers])
+      |> Keyword.put(:key_cert, key_cert)
+      |> put_video_codecs(opts[:video_codec])
+      |> PeerConnection.start_link()
+    end
+  end
+
+  # Mode 1 only: send_h264/4 emits FU-A, which a peer that picked mode 0 or
+  # another codec would drop. The fmtp (profile-level-id) stays ex_webrtc's.
+  defp put_video_codecs(config, :h264) do
+    codecs =
+      for %{mime_type: "video/H264", sdp_fmtp_line: %{packetization_mode: 1}} = codec <-
+            Configuration.default_video_codecs(),
+          do: codec
+
+    Keyword.put(config, :video_codecs, codecs)
+  end
+
+  defp put_video_codecs(config, nil), do: config
+
+  @impl true
+  def add_track(pc, kind) do
+    track = MediaStreamTrack.new(kind)
+
+    with {:ok, _sender} <- PeerConnection.add_track(pc, track), do: {:ok, track.id}
+  end
+
+  @impl true
+  def create_offer(pc), do: pc |> PeerConnection.create_offer() |> to_json()
+
+  @impl true
+  def create_answer(pc), do: pc |> PeerConnection.create_answer() |> to_json()
+
+  @impl true
+  def set_local_description(pc, description),
+    do: PeerConnection.set_local_description(pc, SessionDescription.from_json(description))
+
+  @impl true
+  def set_remote_description(pc, description),
+    do: PeerConnection.set_remote_description(pc, SessionDescription.from_json(description))
+
+  @impl true
+  def add_ice_candidate(pc, candidate),
+    do: PeerConnection.add_ice_candidate(pc, ICECandidate.from_json(candidate))
+
+  @impl true
+  def send_rtp(pc, track_id, packet), do: PeerConnection.send_rtp(pc, track_id, packet)
+
+  @impl true
+  def get_stats(pc), do: PeerConnection.get_stats(pc)
+
+  # stop/1, not close/1: close/1 shuts the connection down but leaves its
+  # process (and its transports and DTLS state) running.
+  @impl true
+  def close(pc), do: PeerConnection.stop(pc)
+
+  @impl true
+  def event({:ex_webrtc, _pc, message}), do: translate(message)
+  def event(_message), do: :ignore
+
+  defp translate({:ice_candidate, candidate}),
+    do: {:ok, [{:ice_candidate, ICECandidate.to_json(candidate)}]}
+
+  defp translate({:connection_state_change, state}), do: {:ok, [{:connection_state, state}]}
+
+  defp translate({:track, %MediaStreamTrack{id: id, kind: kind}}),
+    do: {:ok, [{:track, %{id: id, kind: kind}}]}
+
+  defp translate({:rtp, track_id, rid, packet}), do: {:ok, [{:rtp, track_id, rid, packet}]}
+
+  defp translate({:rtcp, packets}) do
+    case for(
+           {track_id, %PLI{}} <- packets,
+           track_id != nil,
+           uniq: true,
+           do: {:keyframe_request, track_id}
+         ) do
+      [] -> :ignore
+      events -> {:ok, events}
+    end
+  end
+
+  defp translate(_message), do: :ignore
+
+  defp to_json({:ok, %SessionDescription{} = description}),
+    do: {:ok, SessionDescription.to_json(description)}
+
+  defp to_json(error), do: error
+end

@@ -1,0 +1,15 @@
+[package]
+name = "str0m_probe"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1

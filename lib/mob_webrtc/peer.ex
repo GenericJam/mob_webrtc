@@ -1,0 +1,177 @@
+defmodule MobWebrtc.Peer do
+  @moduledoc """
+  One peer connection: owns the engine's connection, forwards its events to
+  the owner as `{:mob_webrtc, peer, event}`, and keeps the counters
+  `MobWebrtc.status/0` reports.
+
+  The peer closes when its owner exits, and exits when the engine's connection
+  does. Started by `MobWebrtc.start_peer/1` under `MobWebrtc.PeerSupervisor`;
+  call it through `MobWebrtc`.
+  """
+
+  use GenServer, restart: :temporary
+
+  import Bitwise
+
+  require Logger
+
+  @doc false
+  def start_link({engine, owner, engine_opts}),
+    do: GenServer.start_link(__MODULE__, {engine, owner, engine_opts})
+
+  @doc "This peer's state as a plain map (see `MobWebrtc.status/0`)."
+  @spec info(pid()) :: map()
+  def info(peer), do: GenServer.call(peer, :info, 1_000)
+
+  @impl true
+  def init({engine, owner, engine_opts}) do
+    Process.flag(:trap_exit, true)
+
+    case engine.start_link(engine_opts) do
+      {:ok, pc} ->
+        {:ok,
+         %{
+           engine: engine,
+           pc: pc,
+           owner: owner,
+           owner_ref: Process.monitor(owner),
+           started_at: System.monotonic_time(:millisecond),
+           connection_state: :new,
+           tracks: %{},
+           sequence: %{},
+           local_candidates: 0,
+           keyframe_requests: 0
+         }}
+
+      {:error, reason} ->
+        Logger.error("[mob_webrtc] peer can't start #{inspect(engine)}: #{inspect(reason)}")
+        {:stop, reason}
+    end
+  end
+
+  @impl true
+  def handle_call(:info, _from, state), do: {:reply, info_map(state), state}
+
+  def handle_call({:add_track, kind}, _from, state) do
+    case state.engine.add_track(state.pc, kind) do
+      {:ok, id} -> {:reply, {:ok, id}, put_track(state, id, kind, :send)}
+      error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call({:engine, fun, args}, _from, state),
+    do: {:reply, apply(state.engine, fun, [state.pc | args]), state}
+
+  @impl true
+  def handle_cast({:send_rtp, track_id, %ExRTP.Packet{} = packet}, state) do
+    :ok = state.engine.send_rtp(state.pc, track_id, packet)
+    {:noreply, count(state, track_id, packet)}
+  end
+
+  # 90 kHz RTP clock; sequence numbers start at random per track (RFC 3550).
+  def handle_cast({:send_h264, track_id, access_unit, timestamp_ms}, state) do
+    timestamp = timestamp_ms * 90 &&& 0xFFFFFFFF
+    payloads = MobWebrtc.H264.payloads(access_unit)
+    last = length(payloads) - 1
+    first_seq = Map.get_lazy(state.sequence, track_id, fn -> :rand.uniform(0xFFFF) end)
+
+    sent =
+      payloads
+      |> Enum.with_index()
+      |> Enum.reduce(state, fn {payload, i}, acc ->
+        packet =
+          ExRTP.Packet.new(payload,
+            sequence_number: first_seq + i &&& 0xFFFF,
+            timestamp: timestamp,
+            marker: i == last
+          )
+
+        :ok = acc.engine.send_rtp(acc.pc, track_id, packet)
+        count(acc, track_id, packet)
+      end)
+
+    {:noreply, put_in(sent.sequence[track_id], first_seq + length(payloads) &&& 0xFFFF)}
+  end
+
+  @impl true
+  def handle_info({:DOWN, ref, :process, _owner, _reason}, %{owner_ref: ref} = state),
+    do: {:stop, :normal, state}
+
+  def handle_info({:EXIT, pc, reason}, %{pc: pc} = state) do
+    Logger.warning("[mob_webrtc] peer connection exited: #{inspect(reason)}")
+    {:stop, reason, %{state | pc: nil}}
+  end
+
+  def handle_info(message, state) do
+    case state.engine.event(message) do
+      {:ok, events} -> {:noreply, Enum.reduce(events, state, &deliver/2)}
+      :ignore -> {:noreply, state}
+    end
+  end
+
+  @impl true
+  def terminate(_reason, %{pc: pc, engine: engine}) when is_pid(pc) do
+    if Process.alive?(pc), do: engine.close(pc)
+    :ok
+  end
+
+  def terminate(_reason, _state), do: :ok
+
+  defp deliver(event, state) do
+    send(state.owner, {:mob_webrtc, self(), event})
+    record(event, state)
+  end
+
+  defp record({:connection_state, same}, %{connection_state: same} = state), do: state
+
+  defp record({:connection_state, connection_state}, state) do
+    Logger.info(
+      "[mob_webrtc] peer #{inspect(self())} #{state.connection_state} -> #{connection_state}"
+    )
+
+    %{state | connection_state: connection_state}
+  end
+
+  defp record({:ice_candidate, _}, state),
+    do: %{state | local_candidates: state.local_candidates + 1}
+
+  defp record({:track, %{id: id, kind: kind}}, state), do: put_track(state, id, kind, :receive)
+  defp record({:rtp, track_id, _rid, packet}, state), do: count(state, track_id, packet)
+
+  defp record({:keyframe_request, _}, state),
+    do: %{state | keyframe_requests: state.keyframe_requests + 1}
+
+  defp record(_event, state), do: state
+
+  defp put_track(state, id, kind, direction),
+    do: put_in(state.tracks[id], %{kind: kind, direction: direction, packets: 0, bytes: 0})
+
+  defp count(state, track_id, packet) do
+    case state.tracks do
+      %{^track_id => track} ->
+        bytes = byte_size(packet.payload)
+
+        put_in(state.tracks[track_id], %{
+          track
+          | packets: track.packets + 1,
+            bytes: track.bytes + bytes
+        })
+
+      _ ->
+        state
+    end
+  end
+
+  defp info_map(state) do
+    %{
+      peer: self(),
+      owner: state.owner,
+      engine: state.engine,
+      connection_state: state.connection_state,
+      age_ms: System.monotonic_time(:millisecond) - state.started_at,
+      tracks: state.tracks,
+      local_candidates: state.local_candidates,
+      keyframe_requests: state.keyframe_requests
+    }
+  end
+end

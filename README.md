@@ -1,0 +1,84 @@
+# mob_webrtc
+
+WebRTC peer connections for [Mob](https://hexdocs.pm/mob) apps:
+[`ex_webrtc`](https://hexdocs.pm/ex_webrtc) running on the device's BEAM, with
+its DTLS (`ex_dtls`, OpenSSL) and SRTP (`ex_libsrtp`, libsrtp2) NIFs linked into
+the app statically. One Elixir API on iOS, Android and the host.
+
+It is a protocol stack, not a media engine: the app hands it encoded frames as
+RTP packets and gets the remote side's RTP back. That suits one-way streaming,
+such as the H264 [`mob_screencast`](https://hexdocs.pm/mob_screencast)
+produces, sent to a browser. Two-way calls need echo cancellation and adaptive
+playout, which this plugin doesn't provide; see the design record in mob,
+`decisions/2026-11-27-webrtc-engine-split.md`.
+
+## Install
+
+```elixir
+# mix.exs
+{:mob_webrtc, github: "GenericJam/mob_webrtc"}
+
+# mob.exs
+config :mob, :plugins, [:mob_webrtc]
+```
+
+Then `mix mob.plugin.trust mob_webrtc` and `mix mob.deploy --native`.
+
+The native build needs:
+
+- **mob_dev with `cpp_archive` `isolate_symbols`.** Both NIFs carry
+  unifex-generated code with the same global names, so each is linked into one
+  object that exports only its init symbol.
+- **The prebuilt bundle** (libssl and libsrtp2 for every target ABI, plus
+  headers), pinned by sha256 in `priv/mob_plugin.exs`. Until it's published,
+  point the build at a local copy: `MOB_PLUGIN_PREBUILT_DIR=<dir with the
+  tarball>`. `scripts/build_prebuilt.sh` rebuilds it reproducibly.
+- **OpenSSL for the host build.** `ex_dtls` compiles its host NIF at
+  `mix compile` through `pkg-config openssl`.
+
+## Use
+
+```elixir
+{:ok, peer} = MobWebrtc.start_peer(ice_servers: [%{urls: "stun:stun.l.google.com:19302"}])
+{:ok, track} = MobWebrtc.add_track(peer, :video)
+{:ok, offer} = MobWebrtc.create_offer(peer)
+:ok = MobWebrtc.set_local_description(peer, offer)
+# send `offer` to the remote side over your signaling channel, then:
+:ok = MobWebrtc.set_remote_description(peer, answer)
+
+def handle_info({:mob_webrtc, peer, {:ice_candidate, candidate}}, socket) # -> send to remote
+def handle_info({:mob_webrtc, peer, {:connection_state, :connected}}, socket)
+def handle_info({:mob_webrtc, peer, {:keyframe_request, track}}, socket)  # e.g. MobScreencast.request_keyframe()
+
+MobWebrtc.send_rtp(peer, track, %ExRTP.Packet{...})
+```
+
+Descriptions and candidates are JSON-shaped maps with string keys, the shapes
+a browser's `RTCPeerConnection` uses, so signaling can pass them through. The
+full message and error list is in `MobWebrtc`'s moduledoc.
+
+## Support
+
+| | iOS | Android | Host |
+|--|--|--|--|
+| Peers, ICE, DTLS-SRTP, RTP | ✓ | ✓ | ✓ with host NIFs |
+| Data channels | ✗ (`ex_sctp` not built) | ✗ | ✗ |
+
+## For agents
+
+- `MobWebrtc.status/0` over dist: NIF load state, the shared certificate, and
+  every peer's connection state and per-track packet and byte counts.
+- `MobWebrtc.SelfTest` (`mix mob.selftest`): NIFs loaded, DTLS-SRTP handshake,
+  SRTP round trip, and a two-peer loopback over the device's real UDP.
+- `MobWebrtc.Engine.Fake` for host tests (`start_peer(engine: MobWebrtc.Engine.Fake)`);
+  `MobWebrtc.Engine.Fake.emit/2` plays the remote side.
+- Logs are prefixed `[mob_webrtc]`.
+
+## Repository
+
+- `lib/`, `priv/`: the plugin.
+- `webrtc_spike/`: a Mob host app used to build and verify the plugin on devices.
+- `scripts/build_prebuilt.sh`: the prebuilt native bundle.
+- `str0m_probe/`: a compile check of `str0m` for the mobile targets (beads
+  `webrtc-a9t.2`, parked).
+- `.beads/`: issue tracker (`bd list`); epic `webrtc-a9t`.
