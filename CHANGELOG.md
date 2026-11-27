@@ -12,3 +12,7 @@
   instead of an RSA-2048 key per peer.
 - `MobWebrtc.status/0` readback, `MobWebrtc.SelfTest`, and
   `MobWebrtc.Engine.Fake` for host tests.
+- iOS: `mob_webrtc_video_nif` decodes H264 with VideoToolbox (one
+  `VTDecompressionSession` per view id, rebuilt on new SPS/PPS or after a
+  decode error) into the `MobWebrtc.VideoView` native view, an
+  `AVSampleBufferDisplayLayer`, aspect-fit on black.
