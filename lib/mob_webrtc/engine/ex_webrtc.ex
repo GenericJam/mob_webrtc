@@ -70,6 +70,9 @@ defmodule MobWebrtc.Engine.ExWebRTC do
   @impl true
   def get_stats(pc), do: PeerConnection.get_stats(pc)
 
+  @impl true
+  def request_keyframe(pc, track_id), do: PeerConnection.send_pli(pc, track_id)
+
   # stop/1, not close/1: close/1 shuts the connection down but leaves its
   # process (and its transports and DTLS state) running.
   @impl true

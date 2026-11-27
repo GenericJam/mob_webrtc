@@ -60,6 +60,9 @@ defmodule MobWebrtc.Engine.Fake do
   def get_stats(pc), do: GenServer.call(pc, :stats)
 
   @impl MobWebrtc.Engine
+  def request_keyframe(pc, track_id), do: GenServer.cast(pc, {:pli, track_id})
+
+  @impl MobWebrtc.Engine
   def close(pc), do: GenServer.stop(pc)
 
   @impl MobWebrtc.Engine
@@ -68,7 +71,8 @@ defmodule MobWebrtc.Engine.Fake do
 
   @impl GenServer
   def init(notify) do
-    {:ok, %{notify: notify, tracks: [], local: nil, remote: nil, candidates: [], sent: %{}}}
+    {:ok,
+     %{notify: notify, tracks: [], local: nil, remote: nil, candidates: [], sent: %{}, pli: %{}}}
   end
 
   @impl GenServer
@@ -109,7 +113,8 @@ defmodule MobWebrtc.Engine.Fake do
        rtp_sent: Map.new(state.sent, fn {track, {count, _}} -> {track, count} end),
        recent_rtp:
          Map.new(state.sent, fn {track, {_, recent}} -> {track, Enum.reverse(recent)} end),
-       remote_candidates: length(state.candidates)
+       remote_candidates: length(state.candidates),
+       keyframe_requests_sent: state.pli
      }, state}
   end
 
@@ -118,6 +123,9 @@ defmodule MobWebrtc.Engine.Fake do
     {count, recent} = Map.get(state.sent, track_id, {0, []})
     {:noreply, put_in(state.sent[track_id], {count + 1, Enum.take([packet | recent], @recent)})}
   end
+
+  def handle_cast({:pli, track_id}, state),
+    do: {:noreply, %{state | pli: Map.update(state.pli, track_id, 1, &(&1 + 1))}}
 
   defp description(type, state) do
     media =

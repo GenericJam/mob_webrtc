@@ -38,6 +38,7 @@ defmodule MobWebrtc.Peer do
            started_at: System.monotonic_time(:millisecond),
            connection_state: :new,
            tracks: %{},
+           sinks: %{},
            sequence: %{},
            local_candidates: 0,
            keyframe_requests: 0
@@ -61,6 +62,11 @@ defmodule MobWebrtc.Peer do
 
   def handle_call({:engine, fun, args}, _from, state),
     do: {:reply, apply(state.engine, fun, [state.pc | args]), state}
+
+  def handle_call({:route, track_id, sink}, _from, state) do
+    Process.monitor(sink)
+    {:reply, :ok, put_in(state.sinks[track_id], sink)}
+  end
 
   @impl true
   def handle_cast({:send_rtp, track_id, %ExRTP.Packet{} = packet}, state) do
@@ -97,6 +103,10 @@ defmodule MobWebrtc.Peer do
   def handle_info({:DOWN, ref, :process, _owner, _reason}, %{owner_ref: ref} = state),
     do: {:stop, :normal, state}
 
+  def handle_info({:DOWN, _ref, :process, sink, _reason}, state) do
+    {:noreply, %{state | sinks: Map.reject(state.sinks, fn {_track, pid} -> pid == sink end)}}
+  end
+
   def handle_info({:EXIT, pc, reason}, %{pc: pc} = state) do
     Logger.warning("[mob_webrtc] peer connection exited: #{inspect(reason)}")
     {:stop, reason, %{state | pc: nil}}
@@ -116,6 +126,14 @@ defmodule MobWebrtc.Peer do
   end
 
   def terminate(_reason, _state), do: :ok
+
+  # A track's RTP goes to its sink (MobWebrtc.route/3) when it has one, so
+  # media doesn't pass through the owner; every other event goes to the owner.
+  defp deliver({:rtp, track_id, _rid, _packet} = event, %{sinks: sinks} = state)
+       when is_map_key(sinks, track_id) do
+    send(Map.fetch!(sinks, track_id), {:mob_webrtc, self(), event})
+    record(event, state)
+  end
 
   defp deliver(event, state) do
     send(state.owner, {:mob_webrtc, self(), event})

@@ -24,6 +24,8 @@ defmodule MobWebrtc.MixProject do
     [
       {:mob, "~> 0.9"},
       {:ex_webrtc, "~> 0.18"},
+      # Audio streams: mob_webrtc's audio NIF registers a mob_audio_io processor.
+      {:mob_audio_io, "~> 0.1.0"},
       # mix mob.plugin.keygen / mob.plugin.sign / mob.validate_plugin.
       # Dev-only: never part of a host's dependency tree.
       {:mob_dev, "~> 0.7.31", only: :dev, runtime: false},
@@ -40,7 +42,7 @@ defmodule MobWebrtc.MixProject do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib priv mix.exs README.md CHANGELOG.md)
+      files: ~w(lib priv src mix.exs README.md CHANGELOG.md)
     ]
   end
 end

@@ -125,6 +125,41 @@ defmodule MobWebrtcTest do
     end
   end
 
+  describe "routing a track" do
+    test "its RTP goes to the sink, other events still to the owner" do
+      {:ok, peer} = fake_peer()
+      sink = self()
+      owner_side = spawn_link(fn -> receive do: (:never -> :ok) end)
+      :sys.replace_state(peer, &%{&1 | owner: owner_side})
+
+      :ok = MobWebrtc.route(peer, 7, sink)
+      Fake.emit(peer, {:track, %{id: 7, kind: :video}})
+      Fake.emit(peer, {:rtp, 7, nil, ExRTP.Packet.new(<<9>>, marker: true)})
+
+      assert_receive {:mob_webrtc, ^peer, {:rtp, 7, nil, %ExRTP.Packet{payload: <<9>>}}}
+      refute_received {:mob_webrtc, ^peer, {:track, _}}
+      assert %{tracks: %{7 => %{packets: 1, frames: 1}}} = MobWebrtc.Peer.info(peer)
+    end
+
+    test "a sink that exits is dropped, and RTP falls back to the owner" do
+      {:ok, peer} = fake_peer()
+      sink = spawn(fn -> receive do: (:stop -> :ok) end)
+      :ok = MobWebrtc.route(peer, 7, sink)
+      ref = Process.monitor(sink)
+      send(sink, :stop)
+      assert_receive {:DOWN, ^ref, :process, ^sink, _}
+      Fake.emit(peer, {:rtp, 7, nil, ExRTP.Packet.new(<<1>>)})
+
+      assert_receive {:mob_webrtc, ^peer, {:rtp, 7, nil, _}}
+    end
+
+    test "request_keyframe reaches the engine" do
+      {:ok, peer} = fake_peer()
+      :ok = MobWebrtc.request_keyframe(peer, 3)
+      assert %{keyframe_requests_sent: %{3 => 1}} = MobWebrtc.get_stats(peer)
+    end
+  end
+
   describe "send_h264 sequence numbers" do
     test "wrap from 65535 to 0 within and across frames" do
       {:ok, peer} = fake_peer()

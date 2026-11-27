@@ -163,6 +163,28 @@ defmodule MobWebrtc do
   @spec get_stats(peer()) :: map()
   def get_stats(peer), do: engine_call(peer, :get_stats, [])
 
+  @doc """
+  Sends the RTP of a remote track to `sink` as `{:mob_webrtc, peer, {:rtp, …}}`
+  instead of to the owner, so media doesn't pass through a screen. Until a
+  track is routed its RTP goes to the owner. `MobWebrtc.Video` and
+  `MobWebrtc.Audio` route themselves.
+  """
+  @spec route(peer(), track_id(), pid()) :: :ok
+  def route(peer, track_id, sink) when is_pid(sink),
+    do: GenServer.call(peer, {:route, track_id, sink})
+
+  @doc "Asks the remote sender of a received track for a keyframe (RTCP PLI)."
+  @spec request_keyframe(peer(), track_id()) :: :ok
+  def request_keyframe(peer, track_id), do: engine_call(peer, :request_keyframe, [track_id])
+
+  @doc """
+  A `MobWebrtc.VideoView` element showing a remote video track. Options:
+  `:id` (atom or string, unique per screen; the same id goes to
+  `MobWebrtc.Video`), `:width`, `:height` (points/dp).
+  """
+  @spec video_view(keyword()) :: map()
+  def video_view(opts), do: Mob.UI.native_view(MobWebrtc.VideoView, opts)
+
   @spec close(peer()) :: :ok
   def close(peer), do: GenServer.stop(peer)
 

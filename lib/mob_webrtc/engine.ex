@@ -31,6 +31,8 @@ defmodule MobWebrtc.Engine do
   @callback add_ice_candidate(pc(), candidate()) :: :ok | {:error, term()}
   @callback send_rtp(pc(), track_id(), ExRTP.Packet.t()) :: :ok
   @callback get_stats(pc()) :: map()
+  @doc "Asks the remote sender of `track_id` (a receive track) for a keyframe (RTCP PLI)."
+  @callback request_keyframe(pc(), track_id()) :: :ok
   @callback close(pc()) :: :ok
 
   @doc "Turns a message the engine sent its caller into `MobWebrtc` events, or `:ignore`."
