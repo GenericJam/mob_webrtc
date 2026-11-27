@@ -24,6 +24,7 @@ defmodule WebrtcSpike.App do
 
     {:ok, _} = Application.ensure_all_started(:ecto_sqlite3)
     {:ok, _} = WebrtcSpike.Repo.start_link()
+
     Ecto.Migrator.with_repo(WebrtcSpike.Repo, fn repo ->
       Ecto.Migrator.run(repo, migrations_dir(), :up, all: true)
     end)
@@ -53,7 +54,7 @@ defmodule WebrtcSpike.App do
   # and pass the explicit path to Ecto.Migrator.run/4.
   defp migrations_dir do
     case System.get_env("MOB_BEAMS_DIR") do
-      nil       -> Application.app_dir(:webrtc_spike, "priv/repo/migrations")
+      nil -> Application.app_dir(:webrtc_spike, "priv/repo/migrations")
       beams_dir -> Path.join([beams_dir, "priv", "repo", "migrations"])
     end
   end

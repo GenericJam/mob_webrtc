@@ -144,17 +144,25 @@ defmodule MobWebrtc.Peer do
   defp record(_event, state), do: state
 
   defp put_track(state, id, kind, direction),
-    do: put_in(state.tracks[id], %{kind: kind, direction: direction, packets: 0, bytes: 0})
+    do:
+      put_in(state.tracks[id], %{
+        kind: kind,
+        direction: direction,
+        packets: 0,
+        bytes: 0,
+        frames: 0
+      })
 
+  # A video frame ends on the packet with the marker bit (RFC 3550, 6184), so
+  # `frames` counts whole frames sent or received on video tracks.
   defp count(state, track_id, packet) do
     case state.tracks do
       %{^track_id => track} ->
-        bytes = byte_size(packet.payload)
-
         put_in(state.tracks[track_id], %{
           track
           | packets: track.packets + 1,
-            bytes: track.bytes + bytes
+            bytes: track.bytes + byte_size(packet.payload),
+            frames: track.frames + if(packet.marker, do: 1, else: 0)
         })
 
       _ ->

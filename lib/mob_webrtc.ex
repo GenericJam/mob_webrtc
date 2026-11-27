@@ -169,7 +169,8 @@ defmodule MobWebrtc do
   @doc """
   A readback for agents and dist RPC: whether the NIFs loaded, whether the
   shared DTLS certificate is ready, and every open peer with its connection
-  state and per-track packet and byte counts.
+  state and per-track packet, byte and frame counts (a frame is a packet with
+  the RTP marker bit set, the end of a video frame).
   """
   @spec status() :: map()
   def status do

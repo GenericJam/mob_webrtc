@@ -67,7 +67,7 @@ full message and error list is in `MobWebrtc`'s moduledoc.
 ## For agents
 
 - `MobWebrtc.status/0` over dist: NIF load state, the shared certificate, and
-  every peer's connection state and per-track packet and byte counts.
+  every peer's connection state and per-track packet, byte and frame counts.
 - `MobWebrtc.SelfTest` (`mix mob.selftest`): NIFs loaded, DTLS-SRTP handshake,
   SRTP round trip, and a two-peer loopback over the device's real UDP.
 - `MobWebrtc.Engine.Fake` for host tests (`start_peer(engine: MobWebrtc.Engine.Fake)`);

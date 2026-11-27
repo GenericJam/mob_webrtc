@@ -48,12 +48,15 @@ defmodule MobWebrtcTest do
       Fake.emit(peer, {:keyframe_request, track})
       Fake.emit(peer, {:track, %{id: 9, kind: :audio}})
       Fake.emit(peer, {:rtp, 9, nil, ExRTP.Packet.new(<<1, 2, 3>>)})
+      Fake.emit(peer, {:rtp, 9, nil, ExRTP.Packet.new(<<4, 5>>, marker: true)})
 
       assert_receive {:mob_webrtc, ^peer, {:keyframe_request, ^track}}
       assert_receive {:mob_webrtc, ^peer, {:rtp, 9, nil, %ExRTP.Packet{payload: <<1, 2, 3>>}}}
 
-      assert %{keyframe_requests: 1, tracks: %{9 => %{direction: :receive, packets: 1, bytes: 3}}} =
-               MobWebrtc.Peer.info(peer)
+      assert %{
+               keyframe_requests: 1,
+               tracks: %{9 => %{direction: :receive, packets: 2, bytes: 5, frames: 1}}
+             } = MobWebrtc.Peer.info(peer)
     end
 
     test "send_rtp counts packets and payload bytes per local track" do
