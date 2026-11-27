@@ -66,6 +66,7 @@ full message and error list is in `MobWebrtc`'s moduledoc.
 | Peers, ICE, DTLS-SRTP, RTP | ✓ | ✓ | ✓ with host NIFs |
 | Data channels | ✗ (`ex_sctp` not built) | ✗ | ✗ |
 | Opus audio (`MobWebrtc.Audio`) | ✓ | ✓ | ✗ (`{:error, :nif_not_loaded}`) |
+| H264 decode into `MobWebrtc.VideoView` | ✓ (VideoToolbox) | ✓ (MediaCodec) | ✗ |
 
 ## For agents
 
@@ -79,6 +80,12 @@ full message and error list is in `MobWebrtc`'s moduledoc.
 - `MobWebrtc.Engine.Fake` for host tests (`start_peer(engine: MobWebrtc.Engine.Fake)`);
   `MobWebrtc.Engine.Fake.emit/2` plays the remote side.
 - Logs are prefixed `[mob_webrtc]`.
+- `:mob_webrtc_video_nif.video_stats/1` is the decoder's own readback (frames
+  in, decoded, dropped, decode errors, decoded size, whether it wants a
+  keyframe). `webrtc_spike/viewer/video_push.exs` pushes an H264 file into the
+  spike's `VideoTestScreen` over dist and reads it back. Android native views
+  get no element frames yet (MOB-534), so the Android view logs where its
+  picture landed: `[mob_webrtc] video <id>: surface at x,y wxh px`.
 
 ## Repository
 

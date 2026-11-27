@@ -22,3 +22,9 @@
   into the stream's playout buffer. `stats/1` reads back packet and frame
   counts and the level and dominant frequency of the audio received.
 - Prebuilt bundle 0.2.0 adds libopus 1.5.2 for every target.
+- Android: `mob_webrtc_video_nif` decodes H264 access units with a
+  `MediaCodec` decoder per view id (Zig JNI NIF, Kotlin
+  `io.mob.webrtc.MobWebrtcVideoBridge`) into the `SurfaceView` of
+  `MobWebrtc.VideoView` (`MobWebrtc_VideoView`), aspect-fit. Frames before an
+  IDR, after a decode error, a surface change or an input-queue overflow are
+  dropped, counted and flagged `needs_keyframe`.

@@ -135,6 +135,14 @@ end
       ],
       nm_symbol: "mob_webrtc_audio_nif_nif_init",
       prebuilt: prebuilt.("libopus.a")
+    },
+    # H264 decode and render (mob_webrtc_video_nif), Android: a Zig JNI
+    # forwarder to MediaCodec decoders in the Kotlin bridge below.
+    %{
+      module: :mob_webrtc_video_nif,
+      native_dir: "priv/native/jni",
+      lang: :zig,
+      platform: :android
     }
   ],
   ui_components: [
@@ -143,12 +151,18 @@ end
       atom: :video_view,
       props: [:id, :width, :height],
       # Registry key = Elixir module name, dots → underscores (the
-      # Mob.Component convention).
-      ios: %{view_module: "MobWebrtc_VideoView", swift_struct: "MobWebrtcVideoView"}
+      # Mob.Component convention). Android: factory opts into mob_dev's
+      # generated registration, qualified with the bridge package.
+      ios: %{view_module: "MobWebrtc_VideoView", swift_struct: "MobWebrtcVideoView"},
+      android: %{composable: "MobWebrtc_VideoView", factory: "MobWebrtcVideoView"}
     }
   ],
   ios: %{
     frameworks: ["VideoToolbox", "CoreMedia", "CoreVideo", "AVFoundation"],
     swift_files: ["priv/native/ios/MobWebrtcVideoView.swift"]
+  },
+  android: %{
+    bridge_kt: "priv/native/android/MobWebrtcVideoBridge.kt",
+    bridge_class: "io.mob.webrtc.MobWebrtcVideoBridge"
   }
 }
