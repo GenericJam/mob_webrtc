@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the mob_webrtc native prebuilt bundle (beads webrtc-a9t.7): libssl
-# (OpenSSL 3.5.9) and libsrtp2 (2.7.0) for every Mob target, plus one header
-# tree that is correct for all of them.
+# (OpenSSL 3.5.9), libsrtp2 (2.7.0) and libopus (1.5.2, beads
+# webrtc-a9t.22.1) for every Mob target, plus one header tree that is correct
+# for all of them.
 #
 #   scripts/build_prebuilt.sh [--clean]
 #
@@ -9,11 +10,17 @@
 # (no top-level directory):
 #
 #   VERSIONS                     toolchain and source versions
-#   licenses/{openssl,libsrtp}/  upstream license texts
+#   licenses/{openssl,libsrtp,opus}/  upstream license texts
 #   include/openssl/*.h          OpenSSL headers, see "Headers" below
 #   include/srtp2/*.h
+#   include/opus/*.h
 #   lib/<target>/libssl.a
 #   lib/<target>/libsrtp2.a
+#   lib/<target>/libopus.a       float build, NEON/SSE picked at run time
+#
+# Sources not fetched by the script: _native/src/libsrtp and _native/src/opus
+# are git checkouts at their tags, e.g.
+#   git clone --depth 1 --branch v1.5.2 https://github.com/xiph/opus.git _native/src/opus
 #
 # <target> is a MobDev.Plugin.CppArchive target id. libcrypto is not in the
 # bundle: the app links the OTP runtime's libcrypto.a, so libssl is built from
@@ -38,7 +45,7 @@
 # same sha256.
 set -euo pipefail
 
-VERSION=0.1.0
+VERSION=0.2.0
 TARGETS=(android_arm64 android_arm32 android_x86_64 ios_sim ios_device)
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -53,6 +60,8 @@ OPENSSL_TAG=openssl-3.5.9
 OPENSSL_SCRIPTS="${OPENSSL_SCRIPTS:-$HOME/code/mob_dev/scripts/release/openssl}"
 LIBSRTP_SRC="$NATIVE/src/libsrtp"
 LIBSRTP_TAG=v2.7.0
+OPUS_SRC="$NATIVE/src/opus"
+OPUS_TAG=v1.5.2
 OTP_HASH="${OTP_HASH:-d199a49a}"
 NDK="${ANDROID_NDK_ROOT:-$HOME/Library/Android/sdk/ndk/27.2.12479018}"
 TC="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"
@@ -76,13 +85,15 @@ for arg in "$@"; do
 done
 
 # ── Per-target settings ────────────────────────────────────────────────────
-# Sets T, SSL, SRTP, OTP_CRYPTO, CC (the compiler a Mob cpp_archive uses for
-# this target), NM, BN_BYTES (expected sizeof(BN_ULONG)), COND (wrapper
-# selection), and ABI/SDK plus ARCH_ID (what check_arch expects).
+# Sets T, SSL, SRTP, OPUS, OTP_CRYPTO, CC (the compiler a Mob cpp_archive uses
+# for this target), NM and SYM_PREFIX (its C symbol prefix), BN_BYTES
+# (expected sizeof(BN_ULONG)), COND (wrapper selection), and ABI/SDK plus
+# ARCH_ID (what check_arch expects).
 select_target() {
   T=$1
   SSL="$NATIVE/openssl-$T"
   SRTP="$NATIVE/libsrtp-$T"
+  OPUS="$NATIVE/opus-$T"
   local otp
   case "$T" in
     android_arm64)
@@ -111,8 +122,8 @@ select_target() {
     *) die "unknown target $T" ;;
   esac
   case "$T" in
-    android_*) NM=("$TC/llvm-nm") ;;
-    ios_*) NM=(xcrun -sdk "$SDK" nm) ;;
+    android_*) NM=("$TC/llvm-nm"); SYM_PREFIX="" ;;
+    ios_*) NM=(xcrun -sdk "$SDK" nm); SYM_PREFIX="_" ;;
   esac
   local crypto=("$HOME/.mob/cache/$otp-$OTP_HASH"/erts-*/lib/libcrypto.a)
   [ -f "${crypto[0]}" ] || die "$T: no OTP libcrypto.a under ~/.mob/cache/$otp-$OTP_HASH"
@@ -128,6 +139,9 @@ check_sources() {
   [ "$(git -C "$LIBSRTP_SRC" rev-parse HEAD)" = "$(git -C "$LIBSRTP_SRC" rev-parse "$LIBSRTP_TAG^{commit}")" ] ||
     die "$LIBSRTP_SRC is not at $LIBSRTP_TAG"
   [ -z "$(git -C "$LIBSRTP_SRC" status --porcelain)" ] || die "$LIBSRTP_SRC has local changes"
+  [ "$(git -C "$OPUS_SRC" rev-parse HEAD)" = "$(git -C "$OPUS_SRC" rev-parse "$OPUS_TAG^{commit}")" ] ||
+    die "$OPUS_SRC is not at $OPUS_TAG"
+  [ -z "$(git -C "$OPUS_SRC" status --porcelain)" ] || die "$OPUS_SRC has local changes"
   [ -d "$TC" ] || die "NDK toolchain not at $TC"
 }
 
@@ -176,6 +190,34 @@ build_libsrtp() {
     { tail -30 "$logf" >&2; die "$T: libsrtp build failed"; }
   [ "$(sed -n 's/^OPENSSL_INCLUDE_DIR:[A-Z]*=//p' "$build/CMakeCache.txt")" = "$SSL/include" ] ||
     die "$T: libsrtp configured against an OpenSSL other than $SSL"
+}
+
+# libopus: float, static, no DNN features (DRED/OSCE/deep PLC are off by
+# default and would download model weights). The CPU-specific kernels (NEON,
+# SSE4.1/AVX2) are compiled in and chosen at run time where the target
+# doesn't guarantee them.
+build_opus() {
+  local build="$NATIVE/build/opus-$T" logf="$LOGS/opus-$T.log"
+  if [ -f "$OPUS/lib/libopus.a" ] && [ -f "$OPUS/include/opus/opus.h" ]; then
+    log "$T: libopus already installed at ${OPUS#"$ROOT"/}"
+    return
+  fi
+  log "$T: building libopus (log: ${logf#"$ROOT"/})"
+  rm -rf "$build" "$OPUS"
+  local args=(-S "$OPUS_SRC" -B "$build"
+    -DBUILD_SHARED_LIBS=OFF -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_TESTING=OFF
+    -DOPUS_BUILD_PROGRAMS=OFF -DCMAKE_BUILD_TYPE=Release
+    "-DCMAKE_C_FLAGS=-ffunction-sections -fdata-sections" "-DCMAKE_INSTALL_PREFIX=$OPUS")
+  case "$T" in
+    android_*)
+      args+=("-DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake"
+        "-DANDROID_ABI=$ABI" "-DANDROID_PLATFORM=$ANDROID_API") ;;
+    ios_*)
+      args+=(-DCMAKE_SYSTEM_NAME=iOS "-DCMAKE_OSX_SYSROOT=$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN") ;;
+  esac
+  { cmake "${args[@]}" && cmake --build "$build" -j "$JOBS" && cmake --install "$build"; } >"$logf" 2>&1 ||
+    { tail -30 "$logf" >&2; die "$T: libopus build failed"; }
 }
 
 # ── Checks ─────────────────────────────────────────────────────────────────
@@ -250,6 +292,19 @@ check_libcrypto_fit() {
   check_fits "$SRTP/lib/libsrtp2.a" libsrtp2
 }
 
+# libopus stands alone (libc and libm only); its archive must be for this
+# target and define the encoder and decoder the audio NIF calls.
+check_opus() {
+  local dir="$WORK/$T" missing
+  log "$T: checking libopus"
+  check_arch "$OPUS/lib/libopus.a"
+  syms --defined-only "$OPUS/lib/libopus.a" >"$dir/opus.def"
+  missing=$(printf '%s\n' opus_encoder_create opus_encode_float opus_decoder_create opus_decode_float \
+    opus_get_version_string | sed "s/^/${SYM_PREFIX}/" | LC_ALL=C sort | LC_ALL=C comm -23 - "$dir/opus.def")
+  [ -z "$missing" ] || die "$T: libopus.a does not define ${missing//$'\n'/ }"
+  echo "    libopus: $(wc -l <"$dir/opus.def" | tr -d ' ') global symbols, encoder and decoder present"
+}
+
 # ── Bundle ─────────────────────────────────────────────────────────────────
 STAGE="$NATIVE/stage"
 UNIFIED=()
@@ -263,6 +318,7 @@ unify_headers() {
     case "$sub" in
       openssl) dirs+=("$NATIVE/openssl-$t/include/openssl") ;;
       srtp2) dirs+=("$NATIVE/libsrtp-$t/include/srtp2") ;;
+      opus) dirs+=("$NATIVE/opus-$t/include/opus") ;;
     esac
   done
   first=$(cd "${dirs[0]}" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
@@ -322,11 +378,12 @@ check_headers() {
       grep -vE '^(asn1_mac\.h|__DECC_INCLUDE_(PRO|EPI)LOGUE\.h)$' | sed 's|.*|#include <openssl/&>|'
     echo "#include <srtp2/srtp.h>"
     (cd "$STAGE/include/srtp2" && ls -1 ./*.h) | sed 's|^\./||' | LC_ALL=C sort | sed 's|.*|#include <srtp2/&>|'
+    (cd "$STAGE/include/opus" && ls -1 ./*.h) | sed 's|^\./||' | LC_ALL=C sort | sed 's|.*|#include <opus/&>|'
     echo "#ifdef EXPECT_BN_ULONG"
     echo "_Static_assert(sizeof(BN_ULONG) == EXPECT_BN_ULONG, \"sizeof(BN_ULONG)\");"
     echo "#endif"
   } >"$probe"
-  local own=(-I "$SSL/include" -I "$SRTP/include") bundle=(-I "$STAGE/include")
+  local own=(-I "$SSL/include" -I "$SRTP/include" -I "$OPUS/include") bundle=(-I "$STAGE/include")
 
   "${CC[@]}" -E -dM "${own[@]}" "$probe" | LC_ALL=C sort >"$dir/own.macros"
   "${CC[@]}" -E -dM "${bundle[@]}" "$probe" | LC_ALL=C sort >"$dir/bundle.macros"
@@ -346,11 +403,12 @@ check_headers() {
 }
 
 write_versions() {
-  local mobdev_rev ssl_rev srtp_rev
+  local mobdev_rev ssl_rev srtp_rev opus_rev
   mobdev_rev=$(git -C "$OPENSSL_SCRIPTS" log -1 --format=%h -- .)
   [ -z "$(git -C "$OPENSSL_SCRIPTS" status --porcelain -- .)" ] || mobdev_rev="$mobdev_rev+dirty"
   ssl_rev=$(git -C "$OPENSSL_GIT" rev-parse HEAD)
   srtp_rev=$(git -C "$LIBSRTP_SRC" rev-parse HEAD)
+  opus_rev=$(git -C "$OPUS_SRC" rev-parse HEAD)
   cat <<EOF
 bundle: $NAME
 targets: ${TARGETS[*]}
@@ -358,6 +416,7 @@ openssl: $OPENSSL_TAG ($ssl_rev), libssl only; libcrypto is the OTP runtime's
 openssl_configure: mob_dev scripts/release/openssl/<target>.sh at $mobdev_rev
 otp_runtime: $OTP_HASH
 libsrtp: $LIBSRTP_TAG ($srtp_rev), ENABLE_OPENSSL=ON MinSizeRel -ffunction-sections -fdata-sections
+opus: $OPUS_TAG ($opus_rev), float, Release -ffunction-sections -fdata-sections, run-time CPU detection
 android_ndk: $(sed -n 's/^Pkg.Revision = //p' "$NDK/source.properties") ($(sed -n 's/^Pkg.ReleaseName = //p' "$NDK/source.properties"))
 android_api: $ANDROID_API
 xcode: $(xcodebuild -version | paste -sd ' ' -)
@@ -372,14 +431,16 @@ package() {
   rm -rf "$STAGE" && mkdir -p "$STAGE"
   unify_headers openssl
   unify_headers srtp2
+  unify_headers opus
   for t in "${TARGETS[@]}"; do
     select_target "$t"
     mkdir -p "$STAGE/lib/$t"
-    cp "$SSL/lib/libssl.a" "$SRTP/lib/libsrtp2.a" "$STAGE/lib/$t/"
+    cp "$SSL/lib/libssl.a" "$SRTP/lib/libsrtp2.a" "$OPUS/lib/libopus.a" "$STAGE/lib/$t/"
   done
-  mkdir -p "$STAGE/licenses/openssl" "$STAGE/licenses/libsrtp"
+  mkdir -p "$STAGE/licenses/openssl" "$STAGE/licenses/libsrtp" "$STAGE/licenses/opus"
   cp "$OPENSSL_GIT/LICENSE.txt" "$STAGE/licenses/openssl/"
   cp "$LIBSRTP_SRC/LICENSE" "$STAGE/licenses/libsrtp/"
+  cp "$OPUS_SRC/COPYING" "$STAGE/licenses/opus/"
   write_versions >"$STAGE/VERSIONS"
 
   for t in "${TARGETS[@]}"; do
@@ -406,8 +467,9 @@ summary() {
   echo "bundle  ${tgz#"$ROOT"/}  $(stat -f %z "$tgz") bytes"
   echo "sha256  $(cat "$tgz.sha256")"
   for t in "${TARGETS[@]}"; do
-    printf '  %-15s libssl.a %9s  libsrtp2.a %8s\n' "$t" \
-      "$(stat -f %z "$STAGE/lib/$t/libssl.a")" "$(stat -f %z "$STAGE/lib/$t/libsrtp2.a")"
+    printf '  %-15s libssl.a %9s  libsrtp2.a %8s  libopus.a %8s\n' "$t" \
+      "$(stat -f %z "$STAGE/lib/$t/libssl.a")" "$(stat -f %z "$STAGE/lib/$t/libsrtp2.a")" \
+      "$(stat -f %z "$STAGE/lib/$t/libopus.a")"
   done
   echo "  per-target headers: ${UNIFIED[*]:-none}"
 }
@@ -418,11 +480,13 @@ mkdir -p "$LOGS" "$DIST"
 for t in "${TARGETS[@]}"; do
   select_target "$t"
   if [ "$CLEAN" = 1 ]; then
-    rm -rf "$SSL" "$SRTP" "$NATIVE/src/openssl-$T" "$NATIVE/build/libsrtp-$T"
+    rm -rf "$SSL" "$SRTP" "$OPUS" "$NATIVE/src/openssl-$T" "$NATIVE/build/libsrtp-$T" "$NATIVE/build/opus-$T"
   fi
   build_openssl
   build_libsrtp
+  build_opus
   check_libcrypto_fit
+  check_opus
 done
 package
 summary

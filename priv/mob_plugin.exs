@@ -1,7 +1,7 @@
 prebuilt_url =
-  "https://github.com/GenericJam/mob_webrtc/releases/download/native-v0.1.0/mob_webrtc_native-0.1.0.tgz"
+  "https://github.com/GenericJam/mob_webrtc/releases/download/native-v0.2.0/mob_webrtc_native-0.2.0.tgz"
 
-prebuilt_sha256 = "a9a8250ad89df1b1ac75f72a7e6085f1db88dd0994dd6ae06a7055e7e715eb6b"
+prebuilt_sha256 = "45ac3bb2a1e5232e924f3d0ee969bb71b9251ca498a353b413c3fa9796685892"
 
 targets = [:android_arm64, :android_arm32, :android_x86_64, :ios_sim, :ios_device]
 
@@ -114,6 +114,27 @@ end
         "-DSTATIC_ERLANG_NIF_LIBNAME=mob_webrtc_video_nif"
       ],
       nm_symbol: "mob_webrtc_video_nif_nif_init"
+    },
+    # Opus audio between a mob_audio_io stream and RTP (MobWebrtc.Audio):
+    # one C file for both platforms, libopus 1.5.2 from the bundle. It calls
+    # mob_audio_io's C ABI (mai_register), which the app links from that
+    # plugin's own NIF.
+    %{
+      module: :mob_webrtc_audio_nif,
+      lang: :cpp_archive,
+      isolate_symbols: true,
+      sources: ["priv/native/audio/mob_webrtc_audio_nif.c"],
+      includes: [{:dep, :mob_audio_io, "priv/include"}, {:prebuilt, "include"}],
+      cflags: [
+        "-O2",
+        "-std=gnu11",
+        "-fno-common",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-DSTATIC_ERLANG_NIF_LIBNAME=mob_webrtc_audio_nif"
+      ],
+      nm_symbol: "mob_webrtc_audio_nif_nif_init",
+      prebuilt: prebuilt.("libopus.a")
     }
   ],
   ui_components: [

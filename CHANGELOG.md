@@ -16,3 +16,9 @@
   `VTDecompressionSession` per view id, rebuilt on new SPS/PPS or after a
   decode error) into the `MobWebrtc.VideoView` native view, an
   `AVSampleBufferDisplayLayer`, aspect-fit on black.
+- `MobWebrtc.Audio`: Opus audio between a `mob_audio_io` stream and RTP
+  (`mob_webrtc_audio_nif`, one C file for iOS and Android). The microphone
+  or a test tone is encoded natively and sent as RTP; received RTP is decoded
+  into the stream's playout buffer. `stats/1` reads back packet and frame
+  counts and the level and dominant frequency of the audio received.
+- Prebuilt bundle 0.2.0 adds libopus 1.5.2 for every target.
