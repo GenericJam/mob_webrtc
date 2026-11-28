@@ -11,7 +11,7 @@ defmodule MobWebrtc.AudioTest do
     @moduledoc false
     # Stands in for mob_webrtc_audio_nif: reports each call to the test.
     def audio_start(owner, opts), do: report({:audio_start, owner, opts})
-    def audio_play(packet), do: report({:audio_play, packet})
+    def audio_play(packet, timestamp), do: report({:audio_play, packet, timestamp})
     def audio_stop, do: report(:audio_stop)
     def audio_reset, do: report(:audio_reset)
     def audio_stats, do: %{decoded_packets: 0, rx_freq_hz: 0.0}
@@ -108,11 +108,11 @@ defmodule MobWebrtc.AudioTest do
   test "receive-only: the track's RTP payloads are decoded, nothing is sent", %{peer: peer} do
     {:ok, audio} = start(peer: peer, receive_track: 9)
 
-    Fake.emit(peer, {:rtp, 9, nil, ExRTP.Packet.new(<<7, 8>>)})
-    Fake.emit(peer, {:rtp, 9, nil, ExRTP.Packet.new(<<9>>)})
+    Fake.emit(peer, {:rtp, 9, nil, ExRTP.Packet.new(<<7, 8>>, timestamp: 960)})
+    Fake.emit(peer, {:rtp, 9, nil, ExRTP.Packet.new(<<9>>, timestamp: 1920)})
 
-    assert_receive {:native, {:audio_play, <<7, 8>>}}
-    assert_receive {:native, {:audio_play, <<9>>}}
+    assert_receive {:native, {:audio_play, <<7, 8>>, 960}}
+    assert_receive {:native, {:audio_play, <<9>>, 1920}}
     refute_received {:native, {:audio_start, _, _}}
     assert %{rtp_received: 2, stream: %{direction: :output}} = Audio.stats(audio)
     refute_received {:mob_webrtc, ^peer, {:rtp, _, _, _}}
@@ -125,7 +125,7 @@ defmodule MobWebrtc.AudioTest do
 
     Fake.emit(other, {:rtp, 4, nil, ExRTP.Packet.new(<<5>>)})
 
-    assert_receive {:native, {:audio_play, <<5>>}}
+    assert_receive {:native, {:audio_play, <<5>>, _}}
   end
 
   test "there is one per device", %{peer: peer} do

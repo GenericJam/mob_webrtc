@@ -11,12 +11,11 @@
  *          (tone, paced by the stream)  opus_encode_float          Packet, 960}
  *          → capture ring (device rate) ← ring, resampled
  *
- *   play   audio_play/1 (the caller's scheduler)          audio thread
+ *   play   audio_play/2 (the caller's scheduler)          audio thread
  *          opus_decode_float, 48 kHz → device rate        render pulls the playout
  *          → playout ring; last second kept for stats     ring (silence when empty),
- *                                                         holding its depth near
- *                                                         PLAYOUT_TARGET_MS
- *                                                         (mob_webrtc_playout.h)
+ *          arrival jitter → target depth                  holding its depth at the
+ *                                                         target (mob_webrtc_playout.h)
  *
  * Both rings are single-producer, single-consumer and lock-free. The audio
  * thread never locks, allocates or calls enif_*. The playout ring's producer
@@ -27,12 +26,14 @@
  * opens): captured_frames (device-rate frames into the capture ring),
  * encoded_packets, decoded_packets, played_frames (device-rate frames of
  * decoded audio rendered), underruns (the playout ring ran dry while
- * playing; playback then waits for PREBUFFER_MS again), overruns (frames
+ * playing; playback then waits for the target depth again), overruns (frames
  * dropped because a ring was full: the encoder fell behind the capture, or
  * the playout ring was over MAX_PLAYOUT_MS), drained_frames (frames the
  * playout controller dropped to take a standing backlog back to target).
  * playout_ms is the ring's depth now, playout_min_ms the smallest it reached
- * over the last controller window. rx_* are over the last second of
+ * over the last controller window, playout_target_ms the depth it is held at
+ * and jitter_ms the arrival jitter that target came from (-1 until a second
+ * of packets has arrived). rx_* are over the last second of
  * decoded audio at 48 kHz: peak and RMS in dBFS (-120.0 for silence) and the
  * dominant frequency (Hann-windowed FFT peak, parabolic interpolation; 0.0
  * when there is too little audio or it is below -90 dBFS).
@@ -59,7 +60,6 @@
 #define ANALYSIS_LEN OPUS_RATE
 #define FFT_N 65536
 #define MIN_ANALYSIS 2048
-#define PREBUFFER_MS PLAYOUT_TARGET_MS
 #define MAX_PLAYOUT_MS 500
 #define XFADE_FRAMES 96 /* 2 ms at 48 kHz: hides the seam where frames are dropped */
 #define SILENCE_DB (-120.0)
@@ -144,6 +144,10 @@ static _Atomic uint64_t captured_frames, encoded_packets, decoded_packets, playe
 static _Atomic uint64_t flush_to;
 static _Atomic uint32_t flush_gen;
 
+/* audio_play → audio thread: the depth to hold, from the arrival jitter. */
+static _Atomic int32_t target_ms = PLAYOUT_DEFAULT_TARGET_MS;
+static _Atomic int32_t jitter_ms = -1;
+
 /* Audio-thread-only. */
 static double tone_phase;
 static int playing;
@@ -164,6 +168,7 @@ static double source_hz; /* under start_lock, for audio_stats */
 static ErlNifMutex *play_lock;
 static OpusDecoder *decoder;
 static resampler play_rs;
+static jitter_est jitter;
 static float analysis[ANALYSIS_LEN];
 static size_t analysis_pos, analysis_count;
 
@@ -239,9 +244,12 @@ static void on_render(void *ctx, float *out, int32_t frames, const mai_time *t) 
         ctl_rate = t->rate;
     }
 
+    int32_t tms = atomic_load_explicit(&target_ms, memory_order_relaxed);
+    playout_ctl_set_target_ms(&ctl, t->rate, tms);
+
     size_t fill = ring_fill(q);
     if (!playing) {
-        if (fill < (size_t)t->rate * PREBUFFER_MS / 1000) return; /* `out` is zeroed */
+        if (fill < (size_t)t->rate * (size_t)tms / 1000) return; /* `out` is zeroed */
         playing = 1;
         playout_ctl_restart(&ctl);
     }
@@ -451,6 +459,9 @@ static ERL_NIF_TERM nif_audio_reset(ErlNifEnv *env, int argc, const ERL_NIF_TERM
     atomic_fetch_add_explicit(&flush_gen, 1, memory_order_release);
     if (decoder) opus_decoder_ctl(decoder, OPUS_RESET_STATE);
     play_rs = (resampler){0.0, 0.0f};
+    jitter_init(&jitter);
+    atomic_store(&target_ms, PLAYOUT_DEFAULT_TARGET_MS);
+    atomic_store(&jitter_ms, -1);
     analysis_pos = 0;
     analysis_count = 0;
     _Atomic uint64_t *counters[] = {&captured_frames, &encoded_packets, &decoded_packets,
@@ -464,11 +475,13 @@ static ERL_NIF_TERM nif_audio_reset(ErlNifEnv *env, int argc, const ERL_NIF_TERM
 static ERL_NIF_TERM nif_audio_play(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
     (void)argc;
     ErlNifBinary packet;
+    unsigned int rtp_ts;
     /* Both under play_lock. Resampling 48 kHz up to 192 kHz is at most 4x. */
     static float pcm[MAX_DECODED];
     static float resampled[MAX_DECODED * 4 + 8];
     int err;
-    if (!enif_inspect_binary(env, argv[0], &packet)) return enif_make_badarg(env);
+    if (!enif_inspect_binary(env, argv[0], &packet) || !enif_get_uint(env, argv[1], &rtp_ts))
+        return enif_make_badarg(env);
 
     enif_mutex_lock(play_lock);
     if (!decoder) {
@@ -486,6 +499,11 @@ static ERL_NIF_TERM nif_audio_play(ErlNifEnv *env, int argc, const ERL_NIF_TERM 
         return error(env, enif_make_tuple2(env, atom(env, "opus"), atom(env, "decode")));
     }
     atomic_fetch_add(&decoded_packets, 1);
+    jitter_packet(&jitter, enif_monotonic_time(ERL_NIF_USEC), (uint32_t)rtp_ts);
+    int64_t range_us = jitter_range_us(&jitter);
+    atomic_store_explicit(&jitter_ms, range_us < 0 ? -1 : (int32_t)(range_us / 1000),
+                          memory_order_relaxed);
+    atomic_store_explicit(&target_ms, jitter_target_ms(&jitter), memory_order_relaxed);
     for (int i = 0; i < n; i++) {
         analysis[analysis_pos] = pcm[i];
         analysis_pos = (analysis_pos + 1) % ANALYSIS_LEN;
@@ -637,9 +655,10 @@ static ERL_NIF_TERM nif_audio_stats(ErlNifEnv *env, int argc, const ERL_NIF_TERM
         atom(env, "played_frames"),     atom(env, "underruns"),
         atom(env, "overruns"),          atom(env, "drained_frames"),
         atom(env, "playout_ms"),        atom(env, "playout_min_ms"),
-        atom(env, "playout_target_ms"), atom(env, "rx_peak_db"),
-        atom(env, "rx_rms_db"),         atom(env, "rx_freq_hz"),
-        atom(env, "source"),            atom(env, "last_error")};
+        atom(env, "playout_target_ms"), atom(env, "jitter_ms"),
+        atom(env, "rx_peak_db"),        atom(env, "rx_rms_db"),
+        atom(env, "rx_freq_hz"),        atom(env, "source"),
+        atom(env, "last_error")};
     ERL_NIF_TERM values[] = {
         enif_make_int(env, atomic_load(&device_rate)),
         enif_make_uint64(env, atomic_load(&captured_frames)),
@@ -651,7 +670,8 @@ static ERL_NIF_TERM nif_audio_stats(ErlNifEnv *env, int argc, const ERL_NIF_TERM
         enif_make_uint64(env, atomic_load(&drained_frames)),
         enif_make_double(env, (double)playout_fill * ms_per_frame),
         enif_make_double(env, (double)atomic_load(&playout_min_frames) * ms_per_frame),
-        enif_make_int(env, PLAYOUT_TARGET_MS),
+        enif_make_int(env, atomic_load(&target_ms)),
+        enif_make_int(env, atomic_load(&jitter_ms)),
         enif_make_double(env, peak_db),
         enif_make_double(env, rms_db),
         enif_make_double(env, freq),
@@ -691,7 +711,7 @@ static int load(ErlNifEnv *env, void **priv, ERL_NIF_TERM info) {
 
 static ErlNifFunc funcs[] = {
     {"audio_start", 2, nif_audio_start, 0},
-    {"audio_play", 1, nif_audio_play, 0},
+    {"audio_play", 2, nif_audio_play, 0},
     {"audio_stop", 0, nif_audio_stop, 0},
     {"audio_reset", 0, nif_audio_reset, 0},
     /* An FFT over the last second: a few milliseconds on a phone. */

@@ -46,7 +46,8 @@ defmodule MobWebrtc.Audio do
   `stats/1` is the NIF's readback (`mob_webrtc_audio_nif:audio_stats/0`:
   packets encoded and decoded, frames played, underruns, the playout
   buffer's depth (`playout_ms`, `playout_min_ms` over the last second, held
-  near `playout_target_ms`; `drained_frames` were dropped to get it there),
+  near `playout_target_ms`, which follows the arrival jitter (`jitter_ms`)
+  over the last 30 s; `drained_frames` were dropped to get it there),
   and the level and dominant frequency of the last second received) plus the
   stream's `MobAudioIo.status/1` and this process's RTP counters. The NIF's
   counters start from zero when this process opens.
@@ -162,7 +163,7 @@ defmodule MobWebrtc.Audio do
   def handle_info({:mob_webrtc, _peer, {:rtp, _track, _rid, packet}}, state) do
     state = %{state | rtp_received: state.rtp_received + 1}
 
-    case nif(state, :audio_play, [packet.payload]) do
+    case nif(state, :audio_play, [packet.payload, packet.timestamp]) do
       :ok -> {:noreply, state}
       {:error, _} -> {:noreply, %{state | play_errors: state.play_errors + 1}}
     end

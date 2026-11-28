@@ -37,5 +37,12 @@
   `stats/1` adds `playout_ms`, `playout_min_ms`, `playout_target_ms` and
   `drained_frames`, and the native counters start from zero for each call
   (`mob_webrtc_audio_nif:audio_reset/0`); they used to run on across calls.
+- The playout target follows the measured arrival jitter: its spread over
+  the last 30 s plus 10 ms, between 20 and 200 ms. A call's first second
+  isn't counted (its packets arrive as one burst up to ~190 ms late), and
+  until 30 s of history the target doesn't go below 60 ms. A calm network
+  then plays shallower than the fixed 60 ms; one that spikes keeps its
+  headroom for 30 s after each spike. A raised target is reached at the
+  next underrun. `stats/1` adds `jitter_ms`.
 - `MobWebrtc.Audio` `:mic_preset` picks the microphone's input preset
   (default `:voice`).

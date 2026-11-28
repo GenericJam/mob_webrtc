@@ -13,8 +13,9 @@
 %%       Opts: #{source => mic | {tone, Hz}, bitrate => Bps}.
 %%       {tone, Hz} replaces the microphone with a sine of Hz, so a receiver
 %%       can prove what it heard.
-%%   audio_play(Packet) -> ok | {error, Reason}
+%%   audio_play(Packet, RtpTimestamp) -> ok | {error, Reason}
 %%       Decodes one Opus packet into the playout buffer the stream renders.
+%%       RtpTimestamp (48 kHz) times the packet for the jitter estimate.
 %%   audio_stop() -> ok
 %%       Stops sending; the playout buffer drains.
 %%   audio_reset() -> ok
@@ -25,14 +26,17 @@
 %%       played_frames, underruns, overruns, drained_frames (integers, since
 %%       the last audio_reset); playout_ms (the playout buffer's depth now),
 %%       playout_min_ms (its smallest over the last second played),
-%%       playout_target_ms (the depth it is held near); rx_peak_db, rx_rms_db,
+%%       playout_target_ms (the depth it is held at: the arrival jitter over
+%%       the last 30 s plus 10 ms, 20-200 ms; 60 for a call's first 2 s and
+%%       at least 60 until 30 s of history), jitter_ms (that jitter, -1 for
+%%       the first 2 s); rx_peak_db, rx_rms_db,
 %%       rx_freq_hz (floats, over the last second of decoded audio; rx_freq_hz
 %%       is the dominant frequency); source; last_error (binary or undefined).
 -module(mob_webrtc_audio_nif).
 
--export([audio_start/2, audio_play/1, audio_stop/0, audio_reset/0, audio_stats/0]).
+-export([audio_start/2, audio_play/2, audio_stop/0, audio_reset/0, audio_stats/0]).
 
--nifs([audio_start/2, audio_play/1, audio_stop/0, audio_reset/0, audio_stats/0]).
+-nifs([audio_start/2, audio_play/2, audio_stop/0, audio_reset/0, audio_stats/0]).
 
 -on_load(init/0).
 
@@ -43,7 +47,7 @@ init() ->
     end.
 
 audio_start(_Owner, _Opts) -> erlang:nif_error(nif_not_loaded).
-audio_play(_Packet) -> erlang:nif_error(nif_not_loaded).
+audio_play(_Packet, _RtpTimestamp) -> erlang:nif_error(nif_not_loaded).
 audio_stop() -> erlang:nif_error(nif_not_loaded).
 audio_reset() -> erlang:nif_error(nif_not_loaded).
 audio_stats() -> erlang:nif_error(nif_not_loaded).
