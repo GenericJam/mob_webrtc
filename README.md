@@ -5,18 +5,21 @@ WebRTC peer connections for [Mob](https://hexdocs.pm/mob) apps:
 its DTLS (`ex_dtls`, OpenSSL) and SRTP (`ex_libsrtp`, libsrtp2) NIFs linked into
 the app statically. One Elixir API on iOS, Android and the host.
 
-It is a protocol stack, not a media engine: the app hands it encoded frames as
-RTP packets and gets the remote side's RTP back. That suits one-way streaming,
-such as the H264 [`mob_screencast`](https://hexdocs.pm/mob_screencast)
-produces, sent to a browser. Two-way calls need echo cancellation and adaptive
-playout, which this plugin doesn't provide; see the design record in mob,
-`decisions/2026-11-27-webrtc-engine-split.md`.
+Video is RTP in and out: the app hands it encoded frames as RTP packets (the
+H264 [`mob_screencast`](https://hexdocs.pm/mob_screencast) produces, for
+example) and incoming H264 is decoded into `MobWebrtc.VideoView`. Audio is a
+media path of its own: `MobWebrtc.Audio` encodes the microphone with Opus
+(through `mob_audio_io`, whose default `:voice` preset is the platform's
+echo-cancelling input) and plays the remote side through an adaptive playout
+buffer. Data channels carry messages. See the design records in mob,
+`decisions/2026-11-27-webrtc-engine-split.md` and
+`decisions/2026-11-27-webrtc-media-plane-in-plugin.md`.
 
 ## Install
 
 ```elixir
 # mix.exs
-{:mob_webrtc, github: "GenericJam/mob_webrtc"}
+{:mob_webrtc, "~> 0.1"}
 
 # mob.exs (mob_audio_io comes with mob_webrtc; MobWebrtc.Audio plays and records through it)
 config :mob, :plugins, [:mob_webrtc, :mob_audio_io]
@@ -41,15 +44,17 @@ one of them.
 
 The native build needs:
 
-- **mob_dev with `cpp_archive` `isolate_symbols`.** Both NIFs carry
+- **mob_dev 0.7.33 or later** in the host app. Both NIFs carry
   unifex-generated code with the same global names, so each is linked into one
-  object that exports only its init symbol.
+  object that exports only its init symbol (`cpp_archive` `isolate_symbols`),
+  and the iOS link check has to accept the audio NIF's calls into
+  mob_audio_io's C interface (`mai_register`). Older mob_dev fails the link.
 - **The prebuilt bundle** (libssl, libsrtp2 and libopus for every target ABI,
-  plus headers), pinned by sha256 in `priv/mob_plugin.exs`. Until it's published,
-  point the build at a local copy: `MOB_PLUGIN_PREBUILT_DIR=<dir with the
-  tarball>`. `scripts/build_prebuilt.sh` rebuilds it reproducibly.
-- **mob_dev's iOS link check allowing another plugin's C interface**: the
-  audio NIF calls mob_audio_io's `mai_register` (beads `webrtc-a9t.6`).
+  plus headers). mob_dev downloads it from this repo's `native-v0.2.0` release
+  and checks the SHA-256 pinned in `priv/mob_plugin.exs`.
+  `scripts/build_prebuilt.sh` rebuilds it reproducibly; to build against a
+  local bundle while working on the plugin, set
+  `MOB_PLUGIN_PREBUILT_DIR=<dir with the tarball>`.
 - **OpenSSL for the host build.** `ex_dtls` compiles its host NIF at
   `mix compile` through `pkg-config openssl`.
 - **Rust**, with the targets of each platform you build:

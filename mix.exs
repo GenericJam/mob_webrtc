@@ -12,6 +12,7 @@ defmodule MobWebrtc.MixProject do
         "WebRTC peers on Mob devices: ex_webrtc with ex_dtls and ex_libsrtp linked as static NIFs.",
       source_url: @source_url,
       package: package(),
+      docs: [main: "readme", extras: ["README.md", "CHANGELOG.md"]],
       deps: deps()
     ]
   end
@@ -31,7 +32,8 @@ defmodule MobWebrtc.MixProject do
       {:mob_audio_io, "~> 0.1.0"},
       # mix mob.plugin.keygen / mob.plugin.sign / mob.validate_plugin.
       # Dev-only: never part of a host's dependency tree.
-      {:mob_dev, "~> 0.7.31", only: :dev, runtime: false},
+      {:mob_dev, "~> 0.7.33", only: :dev, runtime: false},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ex_slop, "~> 0.4.2", only: [:dev, :test], runtime: false}
     ]
@@ -45,7 +47,7 @@ defmodule MobWebrtc.MixProject do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib priv src mix.exs README.md CHANGELOG.md)
+      files: ~w(lib priv src mix.exs README.md CHANGELOG.md LICENSE)
     ]
   end
 end
