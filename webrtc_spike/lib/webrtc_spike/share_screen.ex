@@ -44,7 +44,8 @@ defmodule WebrtcSpike.ShareScreen do
        video: nil,
        audio: nil,
        received: %{},
-       ticker: nil
+       ticker: nil,
+       play: true
      )}
   end
 
@@ -129,7 +130,12 @@ defmodule WebrtcSpike.ShareScreen do
      )}
   end
 
-  def handle_info({:watch, relay, offer}, socket) do
+  def handle_info({:watch, relay, offer}, socket),
+    do: handle_info({:watch, relay, offer, []}, socket)
+
+  # `play: false` takes the remote audio without playing it, so a latency
+  # test can time the sender's capture with no speaker for its mic to hear.
+  def handle_info({:watch, relay, offer, opts}, socket) do
     socket = socket |> end_call() |> stop_capture()
     {:ok, peer} = MobWebrtc.start_peer(video_codec: :h264)
     :ok = MobWebrtc.set_remote_description(peer, offer)
@@ -144,7 +150,8 @@ defmodule WebrtcSpike.ShareScreen do
        peer: peer,
        received: %{},
        ticker: socket.assigns.ticker || start_ticker(),
-       status: :negotiating
+       status: :negotiating,
+       play: Keyword.get(opts, :play, true)
      )}
   end
 
@@ -227,6 +234,12 @@ defmodule WebrtcSpike.ShareScreen do
     {:noreply, Socket.assign(socket, :video, video)}
   end
 
+  defp peer_event(
+         {:track, %{kind: :audio}},
+         %{assigns: %{role: :receiving, play: false}} = socket
+       ),
+       do: {:noreply, socket}
+
   defp peer_event({:track, %{id: id, kind: :audio}}, %{assigns: %{role: :receiving}} = socket) do
     {:ok, audio} = MobWebrtc.Audio.start_link(peer: socket.assigns.peer, receive_track: id)
     {:noreply, Socket.assign(socket, :audio, audio)}
@@ -260,6 +273,10 @@ defmodule WebrtcSpike.ShareScreen do
   end
 
   defp peer_event(_event, socket), do: {:noreply, socket}
+
+  # `source: :none` sends no audio of its own: a latency test injects Opus
+  # packets on the audio track instead.
+  defp start_audio(%{assigns: %{source: :none}} = socket), do: socket
 
   # Sending audio starts once connected and, for the microphone, once the
   # permission is granted, whichever comes last.
