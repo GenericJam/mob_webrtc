@@ -45,7 +45,8 @@ defmodule WebrtcSpike.ShareScreen do
        audio: nil,
        received: %{},
        ticker: nil,
-       play: true
+       play: true,
+       mic_preset: :voice
      )}
   end
 
@@ -125,6 +126,7 @@ defmodule WebrtcSpike.ShareScreen do
        video_track: video_track,
        audio_track: audio_track,
        source: source,
+       mic_preset: Keyword.get(opts, :mic_preset, :voice),
        audio_error: nil,
        status: :negotiating
      )}
@@ -287,7 +289,8 @@ defmodule WebrtcSpike.ShareScreen do
     case MobWebrtc.Audio.start_link(
            peer: socket.assigns.peer,
            send_track: socket.assigns.audio_track,
-           source: socket.assigns.source
+           source: socket.assigns.source,
+           mic_preset: socket.assigns.mic_preset
          ) do
       {:ok, audio} -> Socket.assign(socket, audio: audio, audio_error: nil)
       {:error, reason} -> Socket.assign(socket, :audio_error, reason)

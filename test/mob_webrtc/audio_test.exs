@@ -13,6 +13,7 @@ defmodule MobWebrtc.AudioTest do
     def audio_start(owner, opts), do: report({:audio_start, owner, opts})
     def audio_play(packet), do: report({:audio_play, packet})
     def audio_stop, do: report(:audio_stop)
+    def audio_reset, do: report(:audio_reset)
     def audio_stats, do: %{decoded_packets: 0, rx_freq_hz: 0.0}
 
     defp report(call) do
@@ -84,6 +85,13 @@ defmodule MobWebrtc.AudioTest do
 
     assert %{stream: %{direction: :duplex, preset: :voice, input_channels: 1}} =
              Audio.stats(audio)
+  end
+
+  test "the microphone can open with a lower-latency preset", %{peer: peer} do
+    {:ok, track} = MobWebrtc.add_track(peer, :audio)
+    {:ok, audio} = start(peer: peer, send_track: track, source: :mic, mic_preset: :performance)
+
+    assert %{stream: %{direction: :duplex, preset: :performance}} = Audio.stats(audio)
   end
 
   test "without the microphone permission it answers :permission and stops sending",

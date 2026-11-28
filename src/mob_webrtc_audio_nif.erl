@@ -17,16 +17,22 @@
 %%       Decodes one Opus packet into the playout buffer the stream renders.
 %%   audio_stop() -> ok
 %%       Stops sending; the playout buffer drains.
+%%   audio_reset() -> ok
+%%       Starts a call from zero: counters cleared, decoder reset, and the
+%%       playout buffer emptied of what it holds now (decoded later is kept).
 %%   audio_stats() -> #{...}
 %%       device_rate, captured_frames, encoded_packets, decoded_packets,
-%%       played_frames, underruns, overruns (integers); rx_peak_db, rx_rms_db,
+%%       played_frames, underruns, overruns, drained_frames (integers, since
+%%       the last audio_reset); playout_ms (the playout buffer's depth now),
+%%       playout_min_ms (its smallest over the last second played),
+%%       playout_target_ms (the depth it is held near); rx_peak_db, rx_rms_db,
 %%       rx_freq_hz (floats, over the last second of decoded audio; rx_freq_hz
 %%       is the dominant frequency); source; last_error (binary or undefined).
 -module(mob_webrtc_audio_nif).
 
--export([audio_start/2, audio_play/1, audio_stop/0, audio_stats/0]).
+-export([audio_start/2, audio_play/1, audio_stop/0, audio_reset/0, audio_stats/0]).
 
--nifs([audio_start/2, audio_play/1, audio_stop/0, audio_stats/0]).
+-nifs([audio_start/2, audio_play/1, audio_stop/0, audio_reset/0, audio_stats/0]).
 
 -on_load(init/0).
 
@@ -39,4 +45,5 @@ init() ->
 audio_start(_Owner, _Opts) -> erlang:nif_error(nif_not_loaded).
 audio_play(_Packet) -> erlang:nif_error(nif_not_loaded).
 audio_stop() -> erlang:nif_error(nif_not_loaded).
+audio_reset() -> erlang:nif_error(nif_not_loaded).
 audio_stats() -> erlang:nif_error(nif_not_loaded).

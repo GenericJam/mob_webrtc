@@ -28,3 +28,14 @@
   `MobWebrtc.VideoView` (`MobWebrtc_VideoView`), aspect-fit. Frames before an
   IDR, after a decode error, a surface change or an input-queue overflow are
   dropped, counted and flagged `needs_keyframe`.
+- `MobWebrtc.Audio` holds the playout buffer near 60 ms. A call used to keep
+  whatever depth its first second of jitter left (125–160 ms measured on an
+  iPhone); now, once the buffer's minimum over a second of playback stays
+  more than 20 ms above 60 ms plus one render block, the excess is dropped
+  with a 2 ms crossfade. Moto G → iPhone, the receiving half of the delay
+  went from 156–192 ms to 121–151 ms with no underruns.
+  `stats/1` adds `playout_ms`, `playout_min_ms`, `playout_target_ms` and
+  `drained_frames`, and the native counters start from zero for each call
+  (`mob_webrtc_audio_nif:audio_reset/0`); they used to run on across calls.
+- `MobWebrtc.Audio` `:mic_preset` picks the microphone's input preset
+  (default `:voice`).

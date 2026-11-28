@@ -21,10 +21,15 @@ defmodule MobWebrtc.Audio do
       process (`MobWebrtc.route/3`). Any other audio track routed here plays
       too, e.g. another peer's in a loopback.
     * `:bitrate`: Opus bits per second (default 32 000).
+    * `:mic_preset`: the input preset for `source: :mic` (`MobAudioIo.open/3`'s
+      `:preset`; default `:voice`, which brings echo cancellation and noise
+      suppression). `:performance` or `:unprocessed` capture with less delay
+      and no echo cancellation, so a speaker near the microphone feeds back.
 
   The audio never passes through the BEAM as PCM: `mob_webrtc_audio_nif` is a
   `mob_audio_io` processor (`"mob_webrtc_audio"`). With `source: :mic` this
-  process opens a `:duplex` stream (`preset: :voice`); otherwise an `:output`
+  process opens a `:duplex` stream (`preset: :voice` unless `:mic_preset`
+  says otherwise); otherwise an `:output`
   stream, which needs no permission (a tone is paced by the output's clock).
   The NIF hands back one Opus packet per 20 ms, which goes out as RTP (48 kHz
   timestamps, sequence numbers of its own); each received RTP payload is
@@ -39,9 +44,12 @@ defmodule MobWebrtc.Audio do
   reasons, e.g. `:permission`); a caller doesn't exit with it.
 
   `stats/1` is the NIF's readback (`mob_webrtc_audio_nif:audio_stats/0`:
-  packets encoded and decoded, frames played, underruns, and the level and
-  dominant frequency of the last second received) plus the stream's
-  `MobAudioIo.status/1` and this process's RTP counters.
+  packets encoded and decoded, frames played, underruns, the playout
+  buffer's depth (`playout_ms`, `playout_min_ms` over the last second, held
+  near `playout_target_ms`; `drained_frames` were dropped to get it there),
+  and the level and dominant frequency of the last second received) plus the
+  stream's `MobAudioIo.status/1` and this process's RTP counters. The NIF's
+  counters start from zero when this process opens.
   """
 
   use GenServer
@@ -83,6 +91,7 @@ defmodule MobWebrtc.Audio do
        receive_track: Keyword.get(opts, :receive_track),
        source: if(send_track, do: source),
        bitrate: Keyword.get(opts, :bitrate),
+       mic_preset: Keyword.get(opts, :mic_preset, :voice),
        # The NIF module; host tests pass a stand-in.
        native: Keyword.get(opts, :native, :mob_webrtc_audio_nif),
        stream: nil,
@@ -98,6 +107,7 @@ defmodule MobWebrtc.Audio do
   @impl true
   def handle_call(:open, _from, state) do
     with :ok <- native_loaded(state),
+         :ok <- nif(state, :audio_reset, []),
          :ok <- start_sending(state),
          {:ok, stream} <- open_stream(state) do
       if state.receive_track, do: :ok = MobWebrtc.route(state.peer, state.receive_track, self())
@@ -197,7 +207,7 @@ defmodule MobWebrtc.Audio do
   defp open_stream(state) do
     {direction, opts} =
       if state.source == :mic,
-        do: {:duplex, [preset: :voice, input_channels: 1]},
+        do: {:duplex, [preset: state.mic_preset, input_channels: 1]},
         else: {:output, []}
 
     MobAudioIo.open(

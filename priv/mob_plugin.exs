@@ -124,7 +124,12 @@ end
       lang: :cpp_archive,
       isolate_symbols: true,
       sources: ["priv/native/audio/mob_webrtc_audio_nif.c"],
-      includes: [{:dep, :mob_audio_io, "priv/include"}, {:prebuilt, "include"}],
+      # priv/native/audio: mob_webrtc_playout.h, so the signature covers it.
+      includes: [
+        "priv/native/audio",
+        {:dep, :mob_audio_io, "priv/include"},
+        {:prebuilt, "include"}
+      ],
       cflags: [
         "-O2",
         "-std=gnu11",
