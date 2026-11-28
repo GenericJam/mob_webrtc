@@ -35,6 +35,8 @@ defmodule WebrtcSpike.ShareScreen do
        status: :waiting_for_peer,
        capture: nil,
        source: nil,
+       mic: nil,
+       audio_error: nil,
        relay: nil,
        peer: nil,
        video_track: nil,
@@ -71,7 +73,7 @@ defmodule WebrtcSpike.ShareScreen do
     ~MOB"""
     <Column fill_width={true}>
       <Text text={"Capture: #{assigns.capture || "off"}"} text_color={:on_surface} />
-      <Text text={"Audio: #{source_label(assigns.source)}"} text_color={:on_surface} />
+      <Text text={"Audio: #{source_label(assigns)}"} text_color={:on_surface} />
     </Column>
     """
   end
@@ -86,9 +88,12 @@ defmodule WebrtcSpike.ShareScreen do
 
   defp audio_line(_), do: "Audio: waiting"
 
-  defp source_label({:tone, hz}), do: "tone #{hz} Hz"
-  defp source_label(:mic), do: "microphone"
-  defp source_label(nil), do: "off"
+  defp source_label(%{audio_error: reason}) when reason != nil,
+    do: "failed to start (#{inspect(reason)})"
+
+  defp source_label(%{source: {:tone, hz}}), do: "tone #{hz} Hz"
+  defp source_label(%{source: :mic, mic: mic}), do: "microphone (permission: #{mic})"
+  defp source_label(_assigns), do: "off"
 
   # A new relay (a browser reload, a fresh phone pairing) replaces the old
   # call, so the old peer's late events can't overwrite the new one's state.
@@ -102,6 +107,14 @@ defmodule WebrtcSpike.ShareScreen do
     {:ok, offer} = MobWebrtc.create_offer(peer)
     :ok = MobWebrtc.set_local_description(peer, offer)
     send(relay, {:offer, offer})
+    source = Keyword.get(opts, :source, {:tone, 440})
+
+    # The microphone needs the permission before mob_audio_io opens its
+    # input; a tone doesn't.
+    socket =
+      if source == :mic and socket.assigns.mic != :granted,
+        do: socket |> Mob.Permissions.request(:microphone) |> Socket.assign(:mic, :asking),
+        else: socket
 
     {:noreply,
      Socket.assign(socket,
@@ -110,7 +123,8 @@ defmodule WebrtcSpike.ShareScreen do
        peer: peer,
        video_track: video_track,
        audio_track: audio_track,
-       source: Keyword.get(opts, :source, {:tone, 440}),
+       source: source,
+       audio_error: nil,
        status: :negotiating
      )}
   end
@@ -159,6 +173,9 @@ defmodule WebrtcSpike.ShareScreen do
     do: peer_event(event, socket)
 
   def handle_info({:mob_webrtc, _stale_peer, _event}, socket), do: {:noreply, socket}
+
+  def handle_info({:permission, :microphone, result}, socket),
+    do: {:noreply, socket |> Socket.assign(:mic, result) |> start_audio()}
 
   def handle_info({:screencast, :permission, result}, socket),
     do: {:noreply, Socket.assign(socket, :capture, result)}
@@ -221,14 +238,7 @@ defmodule WebrtcSpike.ShareScreen do
          {:connection_state, :connected},
          %{assigns: %{role: :sending, audio: nil}} = socket
        ) do
-    {:ok, audio} =
-      MobWebrtc.Audio.start_link(
-        peer: socket.assigns.peer,
-        send_track: socket.assigns.audio_track,
-        source: socket.assigns.source
-      )
-
-    socket = Socket.assign(socket, status: :connected, audio: audio)
+    socket = socket |> Socket.assign(:status, :connected) |> start_audio()
 
     if socket.assigns.capture do
       MobScreencast.request_keyframe()
@@ -250,4 +260,22 @@ defmodule WebrtcSpike.ShareScreen do
   end
 
   defp peer_event(_event, socket), do: {:noreply, socket}
+
+  # Sending audio starts once connected and, for the microphone, once the
+  # permission is granted, whichever comes last.
+  defp start_audio(%{assigns: %{source: :mic, mic: mic}} = socket) when mic != :granted,
+    do: socket
+
+  defp start_audio(%{assigns: %{role: :sending, status: :connected, audio: nil}} = socket) do
+    case MobWebrtc.Audio.start_link(
+           peer: socket.assigns.peer,
+           send_track: socket.assigns.audio_track,
+           source: socket.assigns.source
+         ) do
+      {:ok, audio} -> Socket.assign(socket, audio: audio, audio_error: nil)
+      {:error, reason} -> Socket.assign(socket, :audio_error, reason)
+    end
+  end
+
+  defp start_audio(socket), do: socket
 end
