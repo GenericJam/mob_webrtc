@@ -125,6 +125,114 @@ defmodule MobWebrtcTest do
     end
   end
 
+  describe "non-trickle signaling on the fake engine" do
+    test "gathering completes after the local description, which then carries a candidate" do
+      {:ok, peer} = fake_peer()
+      {:ok, _track} = MobWebrtc.add_track(peer, :audio)
+      assert MobWebrtc.local_description(peer) == {:error, :no_local_description}
+
+      {:ok, offer} = MobWebrtc.create_offer(peer)
+      :ok = MobWebrtc.set_local_description(peer, offer)
+
+      assert_receive {:mob_webrtc, ^peer, {:ice_gathering_state, :gathering}}
+      assert_receive {:mob_webrtc, ^peer, {:ice_gathering_state, :complete}}
+      assert %{ice_gathering_state: :complete} = MobWebrtc.Peer.info(peer)
+
+      assert {:ok, %{"type" => "offer", "sdp" => sdp}} = MobWebrtc.local_description(peer)
+      assert sdp =~ offer["sdp"]
+      assert sdp =~ "a=candidate:"
+    end
+  end
+
+  describe "data channels on the fake engine" do
+    test "a channel made before the offer opens on connect, and sends while open" do
+      {:ok, a} = fake_peer()
+      {:ok, b} = fake_peer()
+      {:ok, ref} = MobWebrtc.create_data_channel(a, "chat")
+
+      assert MobWebrtc.send_data(a, ref, "early") == {:error, :not_open}
+
+      negotiate(a, b)
+
+      assert_receive {:mob_webrtc, ^a, {:data_channel_state, ^ref, :open}}
+      assert MobWebrtc.send_data(a, ref, ~s({"text":"hi"})) == :ok
+      assert MobWebrtc.send_data(a, ref, <<0, 1>>, :binary) == :ok
+
+      assert %{data_sent: %{^ref => [{:string, ~s({"text":"hi"})}, {:binary, <<0, 1>>}]}} =
+               MobWebrtc.get_stats(a)
+
+      assert %{data_channels: %{^ref => %{label: "chat", state: :open, sent: 2, sent_bytes: 15}}} =
+               MobWebrtc.Peer.info(a)
+    end
+
+    test "a channel made once connected opens straight away" do
+      {:ok, a} = fake_peer()
+      {:ok, b} = fake_peer()
+      negotiate(a, b)
+
+      {:ok, ref} = MobWebrtc.create_data_channel(a, "late", ordered: false)
+
+      assert_receive {:mob_webrtc, ^a, {:data_channel_state, ^ref, :open}}
+    end
+
+    test "a remote channel reaches the owner, then its state and messages" do
+      {:ok, peer} = fake_peer()
+      ref = make_ref()
+
+      Fake.emit(peer, {:data_channel, %{ref: ref, label: "tp"}})
+      Fake.emit(peer, {:data_channel_state, ref, :open})
+      Fake.emit(peer, {:data, ref, "hello"})
+
+      assert_receive {:mob_webrtc, ^peer, {:data_channel, %{ref: ^ref, label: "tp"}}}
+      assert_receive {:mob_webrtc, ^peer, {:data_channel_state, ^ref, :open}}
+      assert_receive {:mob_webrtc, ^peer, {:data, ^ref, "hello"}}
+
+      assert MobWebrtc.send_data(peer, ref, "back") == :ok
+
+      assert %{data_channels: %{^ref => %{state: :open, received: 1, received_bytes: 5, sent: 1}}} =
+               MobWebrtc.Peer.info(peer)
+    end
+
+    test "a closed channel is forgotten; an unknown one can't send" do
+      {:ok, peer} = fake_peer()
+      ref = make_ref()
+      Fake.emit(peer, {:data_channel, %{ref: ref, label: "tp"}})
+      Fake.emit(peer, {:data_channel_state, ref, :open})
+      Fake.emit(peer, {:data_channel_state, ref, :closed})
+      assert_receive {:mob_webrtc, ^peer, {:data_channel_state, ^ref, :closed}}
+
+      assert MobWebrtc.send_data(peer, ref, "x") == {:error, :unknown_channel}
+      assert MobWebrtc.send_data(peer, make_ref(), "x") == {:error, :unknown_channel}
+      assert %{data_channels: channels} = MobWebrtc.Peer.info(peer)
+      assert channels == %{}
+    end
+
+    test "a message over 65,536 bytes is refused, one at the limit goes" do
+      {:ok, a} = fake_peer()
+      {:ok, b} = fake_peer()
+      {:ok, ref} = MobWebrtc.create_data_channel(a, "tp")
+      negotiate(a, b)
+      assert_receive {:mob_webrtc, ^a, {:data_channel_state, ^ref, :open}}
+
+      assert MobWebrtc.send_data(a, ref, :binary.copy("x", 65_537)) == {:error, :too_large}
+      assert MobWebrtc.send_data(a, ref, :binary.copy("x", 65_536)) == :ok
+      assert %{data_channels: %{^ref => %{sent: 1}}} = MobWebrtc.Peer.info(a)
+    end
+
+    test "once the connection fails or closes, an open channel can't send" do
+      for failed <- [:failed, :closed] do
+        {:ok, peer} = fake_peer()
+        ref = make_ref()
+        Fake.emit(peer, {:data_channel, %{ref: ref, label: "tp"}})
+        Fake.emit(peer, {:data_channel_state, ref, :open})
+        Fake.emit(peer, {:connection_state, failed})
+        assert_receive {:mob_webrtc, ^peer, {:connection_state, ^failed}}
+
+        assert MobWebrtc.send_data(peer, ref, "x") == {:error, :not_open}
+      end
+    end
+  end
+
   describe "routing a track" do
     test "its RTP goes to the sink, other events still to the owner" do
       {:ok, peer} = fake_peer()
@@ -265,6 +373,99 @@ defmodule MobWebrtcTest do
 
       assert "H264" in codecs
       assert Enum.all?(codecs, &(&1 in ["H264", "rtx"]))
+    end
+
+    test "gathering completes, and the local description then carries the candidates" do
+      {:ok, peer} = MobWebrtc.start_peer(engine: MobWebrtc.Engine.ExWebRTC)
+      {:ok, _track} = MobWebrtc.add_track(peer, :audio)
+      {:ok, offer} = MobWebrtc.create_offer(peer)
+      refute offer["sdp"] =~ "a=candidate:"
+      :ok = MobWebrtc.set_local_description(peer, offer)
+
+      assert_receive {:mob_webrtc, ^peer, {:ice_gathering_state, :complete}}, 5_000
+      assert %{ice_gathering_state: :complete} = MobWebrtc.Peer.info(peer)
+      assert {:ok, %{"type" => "offer", "sdp" => sdp}} = MobWebrtc.local_description(peer)
+      assert sdp =~ "a=candidate:"
+    end
+
+    # The call shape contracts.md asks of mob_webrtc: one connection, audio
+    # both ways, a "tp" channel the host makes before its offer, candidates
+    # trickled.
+    test "one connection carries audio both ways and a data channel both ways" do
+      host = start_relayed_peer()
+      guest = start_relayed_peer()
+      pair(host, guest)
+
+      {:ok, host_audio} = MobWebrtc.add_track(host, :audio)
+      {:ok, host_tp} = MobWebrtc.create_data_channel(host, "tp")
+      {:ok, offer} = MobWebrtc.create_offer(host)
+      :ok = MobWebrtc.set_local_description(host, offer)
+
+      :ok = MobWebrtc.set_remote_description(guest, offer)
+      {:ok, guest_audio} = MobWebrtc.add_track(guest, :audio)
+      {:ok, %{"sdp" => answer_sdp} = answer} = MobWebrtc.create_answer(guest)
+      :ok = MobWebrtc.set_local_description(guest, answer)
+      :ok = MobWebrtc.set_remote_description(host, answer)
+
+      # The guest's track took the offered transceiver: one sendrecv m-line.
+      assert [_one] = Regex.scan(~r/^m=audio/m, answer_sdp)
+      [audio_mline] = Regex.run(~r/^m=audio.*?(?=^m=|\z)/ms, answer_sdp)
+      assert audio_mline =~ "a=sendrecv"
+
+      assert_receive {:mob_webrtc, ^guest, {:track, %{kind: :audio}}}, 5_000
+      assert_receive {:mob_webrtc, ^host, {:track, %{kind: :audio}}}, 5_000
+      assert_receive {:mob_webrtc, ^host, {:connection_state, :connected}}, 10_000
+      assert_receive {:mob_webrtc, ^guest, {:connection_state, :connected}}, 10_000
+      assert_receive {:mob_webrtc, ^host, {:data_channel_state, ^host_tp, :open}}, 10_000
+      assert_receive {:mob_webrtc, ^guest, {:data_channel, %{ref: guest_tp, label: "tp"}}}
+      assert_receive {:mob_webrtc, ^guest, {:data_channel_state, ^guest_tp, :open}}
+
+      :ok = MobWebrtc.send_data(host, host_tp, ~s({"text":"from host"}))
+      :ok = MobWebrtc.send_data(guest, guest_tp, ~s({"text":"from guest"}))
+
+      assert_receive {:mob_webrtc, ^guest, {:data, ^guest_tp, ~s({"text":"from host"})}}, 5_000
+      assert_receive {:mob_webrtc, ^host, {:data, ^host_tp, ~s({"text":"from guest"})}}, 5_000
+
+      :ok = MobWebrtc.send_rtp(host, host_audio, ExRTP.Packet.new(<<1, 2, 3>>))
+      :ok = MobWebrtc.send_rtp(guest, guest_audio, ExRTP.Packet.new(<<4, 5, 6>>))
+
+      assert_receive {:mob_webrtc, ^guest, {:rtp, _, _, %ExRTP.Packet{payload: <<1, 2, 3>>}}},
+                     5_000
+
+      assert_receive {:mob_webrtc, ^host, {:rtp, _, _, %ExRTP.Packet{payload: <<4, 5, 6>>}}},
+                     5_000
+    end
+  end
+
+  # A peer owned by a relay process, which hands its local candidates to the
+  # paired peer and every other event on to the test, so candidates cross
+  # while the test waits on other events.
+  defp start_relayed_peer do
+    test = self()
+    relay = spawn_link(fn -> relay_loop(test, nil) end)
+    {:ok, peer} = MobWebrtc.start_peer(engine: MobWebrtc.Engine.ExWebRTC, owner: relay)
+    peer
+  end
+
+  defp pair(a, b) do
+    for {peer, other} <- [{a, b}, {b, a}],
+        do: send(:sys.get_state(peer).owner, {:other, other})
+
+    :ok
+  end
+
+  defp relay_loop(test, other) do
+    receive do
+      {:other, other} ->
+        relay_loop(test, other)
+
+      {:mob_webrtc, _peer, {:ice_candidate, candidate}} ->
+        :ok = MobWebrtc.add_ice_candidate(other, candidate)
+        relay_loop(test, other)
+
+      {:mob_webrtc, _peer, _event} = message ->
+        send(test, message)
+        relay_loop(test, other)
     end
   end
 end

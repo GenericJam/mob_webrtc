@@ -118,6 +118,45 @@ defmodule MobWebrtc.AudioTest do
     refute_received {:mob_webrtc, ^peer, {:rtp, _, _, _}}
   end
 
+  # A call: one Audio on one peer sends on the local track and plays the
+  # remote one.
+  test "both ways at once: sends a tone on its track and plays the remote track",
+       %{peer: peer} do
+    {:ok, track} = MobWebrtc.add_track(peer, :audio)
+    Fake.emit(peer, {:track, %{id: 9, kind: :audio}})
+
+    {:ok, audio} =
+      start(peer: peer, send_track: track, receive_track: 9, source: {:tone, 1000})
+
+    assert_receive {:native, {:audio_start, ^audio, %{source: {:tone, 1000}}}}
+
+    send(audio, {:mob_webrtc_audio, :opus, <<1>>, 960})
+    Fake.emit(peer, {:rtp, 9, nil, ExRTP.Packet.new(<<7>>, timestamp: 960)})
+
+    assert_receive {:native, {:audio_play, <<7>>, 960}}
+    assert %{rtp_sent: 1, rtp_received: 1, stream: %{direction: :output}} = Audio.stats(audio)
+    assert %{recent_rtp: %{^track => [%{payload: <<1>>}]}} = MobWebrtc.get_stats(peer)
+    refute_received {:mob_webrtc, ^peer, {:rtp, _, _, _}}
+  end
+
+  test "muted, each packet goes out as Opus silence with no gap in timestamps",
+       %{peer: peer} do
+    {:ok, track} = MobWebrtc.add_track(peer, :audio)
+    {:ok, audio} = start(peer: peer, send_track: track, source: :mic)
+
+    send(audio, {:mob_webrtc_audio, :opus, <<1>>, 960})
+    :ok = Audio.set_muted(audio, true)
+    send(audio, {:mob_webrtc_audio, :opus, <<2>>, 960})
+    :ok = Audio.set_muted(audio, false)
+    send(audio, {:mob_webrtc_audio, :opus, <<3>>, 960})
+
+    assert %{rtp_sent: 3, muted: false} = Audio.stats(audio)
+    %{recent_rtp: %{^track => [p1, p2, p3]}} = MobWebrtc.get_stats(peer)
+    assert Enum.map([p1, p2, p3], & &1.payload) == [<<1>>, <<0xF8, 0xFF, 0xFE>>, <<3>>]
+    assert p2.sequence_number == (p1.sequence_number + 1 &&& 0xFFFF)
+    assert p3.timestamp == (p1.timestamp + 1920 &&& 0xFFFFFFFF)
+  end
+
   test "RTP routed from another peer plays too, as in a loopback", %{peer: peer} do
     {:ok, other} = MobWebrtc.start_peer(engine: Fake)
     {:ok, audio} = start(peer: peer, receive_track: 9)

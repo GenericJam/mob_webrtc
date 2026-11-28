@@ -24,6 +24,9 @@ defmodule MobWebrtc.MixProject do
     [
       {:mob, "~> 0.9"},
       {:ex_webrtc, "~> 0.18"},
+      # Data channels: ex_webrtc compiles its SCTP transport only when ExSCTP
+      # is loadable at its compile time, so this dep turns them on.
+      {:ex_sctp, "~> 0.1.3"},
       # Audio streams: mob_webrtc's audio NIF registers a mob_audio_io processor.
       {:mob_audio_io, "~> 0.1.0"},
       # mix mob.plugin.keygen / mob.plugin.sign / mob.validate_plugin.

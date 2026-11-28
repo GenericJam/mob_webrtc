@@ -16,7 +16,7 @@ defmodule MobWebrtc do
   | | iOS | Android | Host (`mix test`) |
   |--|--|--|--|
   | Peers, ICE, DTLS-SRTP, RTP in and out | ✓ | ✓ | ✓ with host NIFs, or `MobWebrtc.Engine.Fake` |
-  | Data channels | ✗ needs the `ex_sctp` NIF, not built | ✗ | ✗ |
+  | Data channels (`ex_sctp`, static Rust NIF) | ✓ | ✓ arm64 | ✓, or `MobWebrtc.Engine.Fake` |
   | TURN / STUN | pass `:ice_servers` | pass `:ice_servers` | pass `:ice_servers` |
 
   `MobWebrtc.SelfTest` has passed on the iOS simulator, an arm64 Android
@@ -38,18 +38,32 @@ defmodule MobWebrtc do
       # send offer to the remote side; when its answer arrives:
       :ok = MobWebrtc.set_remote_description(peer, answer)
 
+  That trickles: each `{:ice_candidate, c}` goes across on its own, into
+  `add_ice_candidate/2`. Without trickle, wait after `set_local_description/2`
+  for `{:ice_gathering_state, :complete}` (or a deadline), then send
+  `local_description/1`, which carries every candidate gathered so far, as
+  the one offer or answer; the remote side needs no `add_ice_candidate/2`.
+
   ## Messages
 
   The peer's owner (the caller of `start_peer/1`, or `:owner`) receives
   `{:mob_webrtc, peer, event}`:
 
     * `{:ice_candidate, candidate}`: a local candidate to send to the remote side.
+    * `{:ice_gathering_state, state}`: `:new`, `:gathering` or `:complete`;
+      `:complete` once every local candidate is in `local_description/1`.
     * `{:connection_state, state}`: `:new`, `:connecting`, `:connected`,
       `:disconnected`, `:failed` or `:closed`.
     * `{:track, %{id: id, kind: :audio | :video}}`: the remote side added a track.
     * `{:rtp, track_id, rid, %ExRTP.Packet{}}`: a packet on a remote track.
     * `{:keyframe_request, track_id}`: the remote side asked for a keyframe
       (RTCP PLI) on one of this peer's tracks.
+    * `{:data_channel, %{ref: ref, label: label}}`: the remote side opened a
+      data channel, before any `{:data_channel_state, …}` for it.
+    * `{:data_channel_state, ref, state}`: a channel is `:connecting`,
+      `:open`, `:closing` or `:closed`. A channel `create_data_channel/3`
+      made starts `:connecting` and reports `:open` once the connection is up.
+    * `{:data, ref, binary}`: a message on a data channel.
 
   A peer closes when its owner exits. Monitor the peer to learn when it stops.
 
@@ -73,13 +87,20 @@ defmodule MobWebrtc do
   @type description :: MobWebrtc.Engine.description()
   @type candidate :: MobWebrtc.Engine.candidate()
   @type track_id :: MobWebrtc.Engine.track_id()
+  @type channel_ref :: MobWebrtc.Engine.channel_ref()
+  @type channel_state :: :connecting | :open | :closing | :closed
   @type connection_state :: :new | :connecting | :connected | :disconnected | :failed | :closed
+  @type ice_gathering_state :: :new | :gathering | :complete
   @type event ::
           {:ice_candidate, candidate()}
           | {:connection_state, connection_state()}
+          | {:ice_gathering_state, ice_gathering_state()}
           | {:track, %{id: track_id(), kind: :audio | :video}}
           | {:rtp, track_id(), String.t() | nil, ExRTP.Packet.t()}
           | {:keyframe_request, track_id()}
+          | {:data_channel, %{ref: channel_ref(), label: String.t()}}
+          | {:data_channel_state, channel_ref(), channel_state()}
+          | {:data, channel_ref(), binary()}
 
   @doc """
   Starts a peer connection.
@@ -102,7 +123,14 @@ defmodule MobWebrtc do
     DynamicSupervisor.start_child(MobWebrtc.PeerSupervisor, {Peer, {engine, owner, engine_opts}})
   end
 
-  @doc "Adds a local track to send on. Returns its id for `send_rtp/3`."
+  @doc """
+  Adds a local track to send on. Returns its id for `send_rtp/3`.
+
+  On the answering side, called after `set_remote_description/2` with the
+  offer, it takes the offered transceiver of that kind that has no track yet,
+  so the answer is `sendrecv` on the offer's m-line: one connection carries
+  audio both ways.
+  """
   @spec add_track(peer(), :audio | :video) :: {:ok, track_id()} | {:error, term()}
   def add_track(peer, kind) when kind in [:audio, :video],
     do: GenServer.call(peer, {:add_track, kind})
@@ -127,6 +155,19 @@ defmodule MobWebrtc do
     do: engine_call(peer, :set_remote_description, [description])
 
   def set_remote_description(_peer, _description), do: {:error, :invalid_description}
+
+  @doc """
+  The local description as it stands, with every local candidate gathered so
+  far: what to send when not trickling candidates (see Signaling).
+  `{:error, :no_local_description}` before `set_local_description/2`.
+  """
+  @spec local_description(peer()) :: {:ok, description()} | {:error, :no_local_description}
+  def local_description(peer) do
+    case engine_call(peer, :local_description, []) do
+      nil -> {:error, :no_local_description}
+      description -> {:ok, description}
+    end
+  end
 
   @spec add_ice_candidate(peer(), candidate()) :: :ok | {:error, term()}
   def add_ice_candidate(
@@ -162,6 +203,35 @@ defmodule MobWebrtc do
   @doc "The engine's statistics for this peer (`ex_webrtc`'s `get_stats/1` map)."
   @spec get_stats(peer()) :: map()
   def get_stats(peer), do: engine_call(peer, :get_stats, [])
+
+  @doc """
+  Opens a data channel to the remote side, ordered and reliable unless
+  `opts` say otherwise: `ordered: false`, `max_retransmits: n` or
+  `max_packet_life_time: ms` (one of the two), `protocol: string`. A channel
+  made before the offer is negotiated in it; the remote side learns of it
+  with `{:data_channel, %{ref: ref, label: label}}`, and this side's owner
+  gets `{:data_channel_state, ref, :open}` when it can carry data.
+  """
+  @spec create_data_channel(peer(), String.t(), keyword()) ::
+          {:ok, channel_ref()} | {:error, term()}
+  def create_data_channel(peer, label, opts \\ []) when is_binary(label) and is_list(opts),
+    do: GenServer.call(peer, {:create_data_channel, label, opts})
+
+  @doc """
+  Sends one message on an open data channel, as text (`:string`, the
+  default) or bytes (`:binary`), at most 65,536 bytes.
+
+  Errors: `{:error, :not_open}` before the channel's `:open`, or once the
+  connection is `:failed` or `:closed`; `{:error, :unknown_channel}` for a
+  ref this peer never had or a channel that has closed (a closed channel is
+  forgotten); `{:error, :too_large}` over 65,536 bytes. The check is best
+  effort: a send racing the remote side's close can still be dropped, with
+  only a log line from ex_webrtc.
+  """
+  @spec send_data(peer(), channel_ref(), binary(), :string | :binary) :: :ok | {:error, term()}
+  def send_data(peer, ref, data, type \\ :string)
+      when is_reference(ref) and is_binary(data) and type in [:string, :binary],
+      do: GenServer.call(peer, {:send_data, ref, data, type})
 
   @doc """
   Sends the RTP of a remote track to `sink` as `{:mob_webrtc, peer, {:rtp, …}}`

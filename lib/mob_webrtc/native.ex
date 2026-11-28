@@ -1,15 +1,18 @@
 defmodule MobWebrtc.Native do
   @moduledoc """
-  Gets the static `ex_dtls` and `ex_libsrtp` NIFs loading on a Mob device.
+  Gets the static `ex_dtls`, `ex_libsrtp` and `ex_sctp` NIFs loading on a Mob
+  device.
 
-  Both NIF modules come from Bundlex, whose `on_load` builds the library path
-  from `:code.priv_dir/1` and falls back to `Mix.Project.build_path/0` when
-  that fails. Mob deploys every `.beam` to one flat directory, so
-  `:code.priv_dir/1` answers `{:error, :bad_name}` for these apps, Mix isn't
-  on the device, and `on_load` fails. An empty `lib/<app>/ebin`, added to the
-  code path, gives each app a lib dir. The path is never opened: the BEAM finds
-  a static NIF by its module name. The dirs go under `MOB_DATA_DIR`, not the
-  beams dir, which is the read-only signed bundle in an iOS release build.
+  The first two NIF modules come from Bundlex, whose `on_load` builds the
+  library path from `:code.priv_dir/1` and falls back to
+  `Mix.Project.build_path/0` when that fails; `ExSCTP`'s Rustler `on_load`
+  calls `Application.app_dir/2`, which raises without a lib dir. Mob deploys
+  every `.beam` to one flat directory, so these apps have no lib dir, Mix
+  isn't on the device, and `on_load` fails. An empty `lib/<app>/ebin`, added
+  to the code path, gives each app a lib dir. The path is never opened: the
+  BEAM finds a static NIF by its module name. The dirs go under
+  `MOB_DATA_DIR`, not the beams dir, which is the read-only signed bundle in an
+  iOS release build.
 
   `prepare/0` runs at application start, before anything touches the NIF
   modules. Off the device (no `MOB_DATA_DIR`) it does nothing.
@@ -17,7 +20,7 @@ defmodule MobWebrtc.Native do
 
   require Logger
 
-  @nif_modules [ex_dtls: ExDTLS.Native.Nif, ex_libsrtp: ExLibSRTP.Native.Nif]
+  @nif_modules [ex_dtls: ExDTLS.Native.Nif, ex_libsrtp: ExLibSRTP.Native.Nif, ex_sctp: ExSCTP]
 
   @spec prepare() :: :ok
   def prepare do
@@ -46,7 +49,11 @@ defmodule MobWebrtc.Native do
   end
 
   @doc "Whether each NIF module is loaded, loading it if it isn't yet."
-  @spec status() :: %{ex_dtls: :loaded | {:error, term()}, ex_libsrtp: :loaded | {:error, term()}}
+  @spec status() :: %{
+          ex_dtls: :loaded | {:error, term()},
+          ex_libsrtp: :loaded | {:error, term()},
+          ex_sctp: :loaded | {:error, term()}
+        }
   def status do
     Map.new(@nif_modules, fn {app, mod} ->
       case Code.ensure_loaded(mod) do

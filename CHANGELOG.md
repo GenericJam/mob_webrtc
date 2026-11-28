@@ -46,3 +46,33 @@
   next underrun. `stats/1` adds `jitter_ms`.
 - `MobWebrtc.Audio` `:mic_preset` picks the microphone's input preset
   (default `:voice`).
+- Data channels: `MobWebrtc.create_data_channel/3` (ordered and reliable
+  unless asked otherwise) and `send_data/4`, with owner events
+  `{:data_channel, %{ref: ref, label: label}}` (a channel the remote side
+  opened), `{:data_channel_state, ref, state}` and `{:data, ref, binary}`.
+  `send_data/4` answers `{:error, :not_open}` (channel not open yet, or the
+  connection `:failed`/`:closed`), `{:error, :unknown_channel}` (never had,
+  or closed and forgotten) and `{:error, :too_large}` (over 65,536 bytes,
+  which would crash ex_webrtc's connection) where ex_webrtc would drop the
+  message or crash; best effort, a send racing a remote close can still be
+  dropped. `MobWebrtc.status/0` lists each peer's open channels with message
+  and byte counts.
+- Needs the new `ex_sctp` dependency, and every peer does, not only data
+  channels: ex_webrtc sets up SCTP in each one. On a device its Rustler crate
+  is cross-compiled and linked as a static NIF, which the host app enables in
+  `mob.exs`: `config :mob_dev, static_nifs: [%{module: :ex_sctp, init:
+  "nif_init", archs: [:all]}]`. Without it, `start_peer/1` answers
+  `{:error, {:native, status}}`. ex_sctp's rustler 0.34 exports plain
+  `nif_init`, so a second Rustler crate doing the same can't share the app
+  (iOS: duplicate symbol; Android could link only one). A project that built
+  ex_webrtc before adding ex_sctp needs `mix deps.compile ex_webrtc --force`.
+- `{:ice_gathering_state, state}` owner event and
+  `MobWebrtc.local_description/1` (the local description with the candidates
+  gathered so far), for signaling without trickle.
+- `MobWebrtc.Audio.set_muted/2` (and a `:muted` start option): muted, each
+  20 ms packet goes out as an Opus silence frame with continuous sequence
+  numbers and timestamps, so the receiver's jitter estimate isn't disturbed
+  and unmuting is instant; the source stays open.
+- Two-way audio on one connection is tested: the answerer's
+  `add_track(peer, :audio)` after `set_remote_description/2` takes the
+  offered transceiver, and the answer is `sendrecv`.

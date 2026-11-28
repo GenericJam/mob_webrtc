@@ -38,11 +38,12 @@ defmodule MobWebrtc.KeyCert do
   @impl true
   def handle_call(:get, _from, result), do: {:reply, result, result}
 
-  # Both NIFs, not just ex_dtls: without ex_libsrtp a peer starts and then
-  # crashes when its DTLS handshake finishes.
+  # Every NIF, not just ex_dtls: without ex_libsrtp a peer starts and then
+  # crashes when its DTLS handshake finishes, and ex_webrtc sets up an SCTP
+  # transport (ExSCTP) in every peer, data channels or not.
   defp generate do
     case MobWebrtc.Native.status() do
-      %{ex_dtls: :loaded, ex_libsrtp: :loaded} ->
+      %{ex_dtls: :loaded, ex_libsrtp: :loaded, ex_sctp: :loaded} ->
         {us, key_cert} = :timer.tc(fn -> ExDTLS.generate_key_cert() end)
         Logger.info("[mob_webrtc] DTLS key and certificate ready in #{div(us, 1000)} ms")
         {:ok, key_cert}

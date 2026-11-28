@@ -20,9 +20,24 @@ playout, which this plugin doesn't provide; see the design record in mob,
 
 # mob.exs (mob_audio_io comes with mob_webrtc; MobWebrtc.Audio plays and records through it)
 config :mob, :plugins, [:mob_webrtc, :mob_audio_io]
+
+# mob.exs: ex_sctp's Rustler crate, linked as a static NIF. Every peer needs
+# it (ex_webrtc sets up SCTP in each one), not only data channels: without
+# this line start_peer/1 answers {:error, {:native, status}}.
+config :mob_dev,
+  static_nifs: [%{module: :ex_sctp, init: "nif_init", archs: [:all]}]
 ```
 
 Then `mix mob.plugin.trust mob_webrtc` and `mix mob.deploy --native`.
+
+ex_webrtc compiles its data-channel code only when `ExSCTP` is there at its
+compile time: in a project that built ex_webrtc before it had ex_sctp, run
+`mix deps.compile ex_webrtc --force` once.
+
+ex_sctp's crate (rustler 0.34) exports its init function as plain
+`nif_init`, so it can't share an app with another Rustler crate that does the
+same: iOS fails the link with a duplicate symbol and Android could link only
+one of them.
 
 The native build needs:
 
@@ -37,6 +52,9 @@ The native build needs:
   audio NIF calls mob_audio_io's `mai_register` (beads `webrtc-a9t.6`).
 - **OpenSSL for the host build.** `ex_dtls` compiles its host NIF at
   `mix compile` through `pkg-config openssl`.
+- **Rust**, with the targets of each platform you build:
+  `rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+  aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`.
 
 ## Use
 
@@ -64,7 +82,7 @@ full message and error list is in `MobWebrtc`'s moduledoc.
 | | iOS | Android | Host |
 |--|--|--|--|
 | Peers, ICE, DTLS-SRTP, RTP | ✓ | ✓ | ✓ with host NIFs |
-| Data channels | ✗ (`ex_sctp` not built) | ✗ | ✗ |
+| Data channels (`ex_sctp`) | ✓ | ✓ | ✓ |
 | Opus audio (`MobWebrtc.Audio`) | ✓ | ✓ | ✗ (`{:error, :nif_not_loaded}`) |
 | H264 decode into `MobWebrtc.VideoView` | ✓ (VideoToolbox) | ✓ (MediaCodec) | ✗ |
 

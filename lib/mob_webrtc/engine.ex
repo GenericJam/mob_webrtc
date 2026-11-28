@@ -21,6 +21,8 @@ defmodule MobWebrtc.Engine do
   @type candidate :: %{String.t() => term()}
   @type kind :: :audio | :video
   @type track_id :: term()
+  @type channel_ref :: reference()
+  @type data_type :: :string | :binary
 
   @callback start_link(opts :: keyword()) :: {:ok, pc()} | {:error, term()}
   @callback add_track(pc(), kind()) :: {:ok, track_id()} | {:error, term()}
@@ -34,6 +36,20 @@ defmodule MobWebrtc.Engine do
   @doc "Asks the remote sender of `track_id` (a receive track) for a keyframe (RTCP PLI)."
   @callback request_keyframe(pc(), track_id()) :: :ok
   @callback close(pc()) :: :ok
+  @doc """
+  The local description with every local candidate gathered so far in it
+  (`RTCPeerConnection.localDescription`), or `nil` before one is set.
+  """
+  @callback local_description(pc()) :: description() | nil
+  @doc """
+  Opens a data channel. Options: `:ordered` (boolean, default `true`),
+  `:max_retransmits` or `:max_packet_life_time` (ms; neither means reliable),
+  `:protocol`.
+  """
+  @callback create_data_channel(pc(), label :: String.t(), opts :: keyword()) ::
+              {:ok, channel_ref()} | {:error, term()}
+  @doc "Sends one message on an open data channel."
+  @callback send_data(pc(), channel_ref(), binary(), data_type()) :: :ok
 
   @doc "Turns a message the engine sent its caller into `MobWebrtc` events, or `:ignore`."
   @callback event(message :: term()) :: {:ok, [MobWebrtc.event()]} | :ignore

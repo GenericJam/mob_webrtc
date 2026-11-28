@@ -37,11 +37,13 @@ defmodule MobWebrtc.Peer do
            owner_ref: Process.monitor(owner),
            started_at: System.monotonic_time(:millisecond),
            connection_state: :new,
+           ice_gathering_state: :new,
            tracks: %{},
            sinks: %{},
            sequence: %{},
            local_candidates: 0,
-           keyframe_requests: 0
+           keyframe_requests: 0,
+           channels: %{}
          }}
 
       {:error, reason} ->
@@ -66,6 +68,49 @@ defmodule MobWebrtc.Peer do
   def handle_call({:route, track_id, sink}, _from, state) do
     Process.monitor(sink)
     {:reply, :ok, put_in(state.sinks[track_id], sink)}
+  end
+
+  def handle_call({:create_data_channel, label, opts}, _from, state) do
+    case state.engine.create_data_channel(state.pc, label, opts) do
+      {:ok, ref} -> {:reply, {:ok, ref}, put_channel(state, ref, label)}
+      error -> {:reply, error, state}
+    end
+  end
+
+  # sctp-proto's largest message; ex_webrtc asserts the send succeeded, so a
+  # larger one would crash the connection after this call had answered :ok.
+  @max_message 65_536
+
+  # Checked here, not left to the engine: ex_webrtc drops a message for an
+  # unknown or unopened channel, or on a failed or closed connection, with
+  # only a log line. Best effort: a send racing the remote side's close can
+  # still be dropped that way.
+  def handle_call({:send_data, _ref, data, _type}, _from, state)
+      when byte_size(data) > @max_message,
+      do: {:reply, {:error, :too_large}, state}
+
+  def handle_call({:send_data, ref, _data, _type}, _from, state)
+      when state.connection_state in [:failed, :closed] and is_map_key(state.channels, ref),
+      do: {:reply, {:error, :not_open}, state}
+
+  def handle_call({:send_data, ref, data, type}, _from, state) do
+    case state.channels do
+      %{^ref => %{state: :open} = channel} ->
+        :ok = state.engine.send_data(state.pc, ref, data, type)
+
+        {:reply, :ok,
+         put_in(state.channels[ref], %{
+           channel
+           | sent: channel.sent + 1,
+             sent_bytes: channel.sent_bytes + byte_size(data)
+         })}
+
+      %{^ref => _channel} ->
+        {:reply, {:error, :not_open}, state}
+
+      _ ->
+        {:reply, {:error, :unknown_channel}, state}
+    end
   end
 
   @impl true
@@ -135,6 +180,11 @@ defmodule MobWebrtc.Peer do
     record(event, state)
   end
 
+  defp deliver({:data_channel, %{ref: ref, label: label}} = event, state) do
+    send(state.owner, {:mob_webrtc, self(), event})
+    put_channel(state, ref, label)
+  end
+
   defp deliver(event, state) do
     send(state.owner, {:mob_webrtc, self(), event})
     record(event, state)
@@ -150,6 +200,9 @@ defmodule MobWebrtc.Peer do
     %{state | connection_state: connection_state}
   end
 
+  defp record({:ice_gathering_state, gathering}, state),
+    do: %{state | ice_gathering_state: gathering}
+
   defp record({:ice_candidate, _}, state),
     do: %{state | local_candidates: state.local_candidates + 1}
 
@@ -158,6 +211,25 @@ defmodule MobWebrtc.Peer do
 
   defp record({:keyframe_request, _}, state),
     do: %{state | keyframe_requests: state.keyframe_requests + 1}
+
+  # A closed channel is forgotten: its ref can't send again.
+  defp record({:data_channel_state, ref, :closed}, state),
+    do: %{state | channels: Map.delete(state.channels, ref)}
+
+  defp record({:data_channel_state, ref, channel_state}, %{channels: channels} = state)
+       when is_map_key(channels, ref),
+       do: put_in(state.channels[ref].state, channel_state)
+
+  defp record({:data, ref, data}, %{channels: channels} = state)
+       when is_map_key(channels, ref) do
+    channel = channels[ref]
+
+    put_in(state.channels[ref], %{
+      channel
+      | received: channel.received + 1,
+        received_bytes: channel.received_bytes + byte_size(data)
+    })
+  end
 
   defp record(_event, state), do: state
 
@@ -169,6 +241,17 @@ defmodule MobWebrtc.Peer do
         packets: 0,
         bytes: 0,
         frames: 0
+      })
+
+  defp put_channel(state, ref, label),
+    do:
+      put_in(state.channels[ref], %{
+        label: label,
+        state: :connecting,
+        sent: 0,
+        sent_bytes: 0,
+        received: 0,
+        received_bytes: 0
       })
 
   # A video frame ends on the packet with the marker bit (RFC 3550, 6184), so
@@ -194,10 +277,12 @@ defmodule MobWebrtc.Peer do
       owner: state.owner,
       engine: state.engine,
       connection_state: state.connection_state,
+      ice_gathering_state: state.ice_gathering_state,
       age_ms: System.monotonic_time(:millisecond) - state.started_at,
       tracks: state.tracks,
       local_candidates: state.local_candidates,
-      keyframe_requests: state.keyframe_requests
+      keyframe_requests: state.keyframe_requests,
+      data_channels: state.channels
     }
   end
 end

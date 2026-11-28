@@ -17,6 +17,7 @@ defmodule MobWebrtc.Audio do
       cancellation; needs the microphone permission) or `{:tone, hz}` (a sine
       instead of the microphone, so the receiver can prove what it heard).
       Omitted: nothing is sent.
+    * `:muted`: start muted (default `false`; see `set_muted/2`).
     * `:receive_track`: a remote audio track to play. It is routed to this
       process (`MobWebrtc.route/3`). Any other audio track routed here plays
       too, e.g. another peer's in a loopback.
@@ -61,6 +62,10 @@ defmodule MobWebrtc.Audio do
 
   @processor "mob_webrtc_audio"
 
+  # One 20 ms CELT frame (TOC 0xF8: fullband, mono, one frame) that decodes
+  # to silence.
+  @opus_silence <<0xF8, 0xFF, 0xFE>>
+
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
     with {:ok, audio} <- GenServer.start_link(__MODULE__, opts, name: __MODULE__) do
@@ -78,6 +83,17 @@ defmodule MobWebrtc.Audio do
   @doc "The NIF's counters merged with the stream's state and the RTP counters."
   @spec stats(pid()) :: map() | {:error, term()}
   def stats(audio), do: GenServer.call(audio, :stats)
+
+  @doc """
+  Mutes or unmutes what this process sends. Muted, every 20 ms packet still
+  goes out, as an Opus frame of silence, with the same sequence numbers and
+  timestamps it would have had: the receiver's playout sees no gap or jump,
+  and the source (the microphone, or a tone) stays open, so unmuting is
+  instant. Receiving is unaffected.
+  """
+  @spec set_muted(pid(), boolean()) :: :ok
+  def set_muted(audio, muted) when is_boolean(muted),
+    do: GenServer.call(audio, {:set_muted, muted})
 
   @impl true
   def init(opts) do
@@ -101,7 +117,8 @@ defmodule MobWebrtc.Audio do
        timestamp: :rand.uniform(0x100000000) - 1,
        rtp_sent: 0,
        rtp_received: 0,
-       play_errors: 0
+       play_errors: 0,
+       muted: Keyword.get(opts, :muted, false)
      }}
   end
 
@@ -130,6 +147,7 @@ defmodule MobWebrtc.Audio do
             stream: MobAudioIo.status(state.stream),
             stream_event: state.stream_event,
             rtp_sent: state.rtp_sent,
+            muted: state.muted,
             rtp_received: state.rtp_received,
             play_errors: state.play_errors
           })
@@ -141,10 +159,12 @@ defmodule MobWebrtc.Audio do
     {:reply, reply, state}
   end
 
+  def handle_call({:set_muted, muted}, _from, state), do: {:reply, :ok, %{state | muted: muted}}
+
   @impl true
   def handle_info({:mob_webrtc_audio, :opus, packet, samples}, state) do
     rtp =
-      ExRTP.Packet.new(packet,
+      ExRTP.Packet.new(if(state.muted, do: @opus_silence, else: packet),
         sequence_number: state.sequence_number,
         timestamp: state.timestamp
       )

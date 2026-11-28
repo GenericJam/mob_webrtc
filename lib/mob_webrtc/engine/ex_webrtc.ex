@@ -12,7 +12,7 @@ defmodule MobWebrtc.Engine.ExWebRTC do
   @behaviour MobWebrtc.Engine
 
   alias ExRTCP.Packet.PayloadFeedback.PLI
-  alias ExWebRTC.{ICECandidate, MediaStreamTrack, PeerConnection, SessionDescription}
+  alias ExWebRTC.{DataChannel, ICECandidate, MediaStreamTrack, PeerConnection, SessionDescription}
   alias ExWebRTC.PeerConnection.Configuration
 
   @impl true
@@ -73,6 +73,25 @@ defmodule MobWebrtc.Engine.ExWebRTC do
   @impl true
   def request_keyframe(pc, track_id), do: PeerConnection.send_pli(pc, track_id)
 
+  @impl true
+  def local_description(pc) do
+    case PeerConnection.get_local_description(pc) do
+      nil -> nil
+      description -> SessionDescription.to_json(description)
+    end
+  end
+
+  @impl true
+  def create_data_channel(pc, label, opts) do
+    opts = Keyword.take(opts, [:ordered, :max_retransmits, :max_packet_life_time, :protocol])
+
+    with {:ok, %DataChannel{ref: ref}} <- PeerConnection.create_data_channel(pc, label, opts),
+         do: {:ok, ref}
+  end
+
+  @impl true
+  def send_data(pc, ref, data, type), do: PeerConnection.send_data(pc, ref, data, type)
+
   # stop/1, not close/1: close/1 shuts the connection down but leaves its
   # process (and its transports and DTLS state) running.
   @impl true
@@ -87,10 +106,21 @@ defmodule MobWebrtc.Engine.ExWebRTC do
 
   defp translate({:connection_state_change, state}), do: {:ok, [{:connection_state, state}]}
 
+  defp translate({:ice_gathering_state_change, state}),
+    do: {:ok, [{:ice_gathering_state, state}]}
+
   defp translate({:track, %MediaStreamTrack{id: id, kind: kind}}),
     do: {:ok, [{:track, %{id: id, kind: kind}}]}
 
   defp translate({:rtp, track_id, rid, packet}), do: {:ok, [{:rtp, track_id, rid, packet}]}
+
+  defp translate({:data_channel, %DataChannel{ref: ref, label: label}}),
+    do: {:ok, [{:data_channel, %{ref: ref, label: label}}]}
+
+  defp translate({:data_channel_state_change, ref, state}),
+    do: {:ok, [{:data_channel_state, ref, state}]}
+
+  defp translate({:data, ref, data}), do: {:ok, [{:data, ref, data}]}
 
   defp translate({:rtcp, packets}) do
     case for(

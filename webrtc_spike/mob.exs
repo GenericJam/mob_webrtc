@@ -39,7 +39,14 @@ config :mob_dev,
   # built app's Info.plist as UIApplicationSupportsMultipleScenes. iOS only;
   # Android ignores it. The per-window navigation needs a mob release with
   # Mob.Scene (not released yet, mob#184): keep false until then.
-  multi_window: false
+  multi_window: false,
+
+  # mob_webrtc's data channels: ex_sctp's Rustler crate (deps/ex_sctp/native/
+  # ex_sctp), cross-compiled and linked as a static NIF. Its rustler (0.34)
+  # exports the init function as plain `nif_init`.
+  static_nifs: [
+    %{module: :ex_sctp, init: "nif_init", archs: [:all]}
+  ]
 
 # Activated capability plugins (the packages added in mix.exs). Each contributes
 # its native code, permissions, and any demo screens at build time. Drop a name
