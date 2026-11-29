@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-29
+
 - A peer keeps only the first UDP TURN URL for each host (Cloudflare's TURN
   credentials list `:3478` and `:443`). ex_ice 0.16.1 allocates on every UDP
   TURN server from the same socket but hands each TURN packet to the first

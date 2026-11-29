@@ -6,7 +6,7 @@ defmodule MobWebrtc.MixProject do
   def project do
     [
       app: :mob_webrtc,
-      version: "0.1.1",
+      version: "0.1.2",
       elixir: "~> 1.17",
       description:
         "WebRTC peers on Mob devices: ex_webrtc with ex_dtls and ex_libsrtp linked as static NIFs.",
