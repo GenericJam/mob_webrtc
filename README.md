@@ -82,6 +82,16 @@ Descriptions and candidates are JSON-shaped maps with string keys, the shapes
 a browser's `RTCPeerConnection` uses, so signaling can pass them through. The
 full message and error list is in `MobWebrtc`'s moduledoc.
 
+Show a remote video track with `MobWebrtc.video_view/1`, fed by
+`MobWebrtc.Video` under the same `:id`. `fit: :contain` (the default) shows
+the whole picture with black bands where its aspect ratio differs from the
+view's; `fit: :cover` fills the view and crops the overflow, as a full-screen
+call does:
+
+```elixir
+MobWebrtc.video_view(id: :remote, width: w, height: h, fit: :cover)
+```
+
 ## Support
 
 | | iOS | Android | Host |

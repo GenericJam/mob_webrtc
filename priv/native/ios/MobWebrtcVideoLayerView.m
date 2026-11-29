@@ -1,6 +1,7 @@
 // MobWebrtcVideoLayerView — a UIView whose backing layer is the
 // AVSampleBufferDisplayLayer one view id's decoder (mob_webrtc_video_nif.m)
-// enqueues decoded pictures into: aspect-fit on black.
+// enqueues decoded pictures into: aspect-fit (or aspect-fill for fit "cover")
+// on black.
 #import "MobWebrtcVideo.h"
 
 Class MobWebrtcVideoLayerViewClass(void) { return [MobWebrtcVideoLayerView class]; }
@@ -21,6 +22,7 @@ Class MobWebrtcVideoLayerViewClass(void) { return [MobWebrtcVideoLayerView class
   self = [super initWithFrame:frame];
   if (self) {
     _viewId = @"";
+    _fit = @"contain";
     self.backgroundColor = UIColor.blackColor;
     self.clipsToBounds = YES;
     AVSampleBufferDisplayLayer *layer = [self displayLayer];
@@ -32,6 +34,13 @@ Class MobWebrtcVideoLayerViewClass(void) { return [MobWebrtcVideoLayerView class
 
 - (AVSampleBufferDisplayLayer *)displayLayer {
   return (AVSampleBufferDisplayLayer *)self.layer;
+}
+
+- (void)setFit:(NSString *)fit {
+  _fit = [fit copy] ?: @"contain";
+  [self displayLayer].videoGravity = [_fit isEqualToString:@"cover"]
+                                         ? AVLayerVideoGravityResizeAspectFill
+                                         : AVLayerVideoGravityResizeAspect;
 }
 
 - (void)setViewId:(NSString *)viewId {
