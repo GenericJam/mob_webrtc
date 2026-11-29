@@ -99,8 +99,9 @@ object MobWebrtcVideoBridge {
     internal fun decoderFor(viewId: String): VideoDecoder = synchronized(lock) { decoders.getOrPut(viewId) { newDecoder(viewId) } }
 
     // Under [lock]. A replacement waits for its predecessor to let go of the
-    // view's surface: a Surface takes one producer at a time.
-    private fun newDecoder(viewId: String) = VideoDecoder(viewId, surfaces[viewId], retiring.remove(viewId))
+    // view's surface: a Surface takes one producer at a time. The decoder
+    // starts with the mounted view's fit.
+    private fun newDecoder(viewId: String) = VideoDecoder(viewId, surfaces[viewId], retiring.remove(viewId), views[viewId]?.cover == true)
 
     internal fun viewAttached(
         viewId: String,
@@ -112,6 +113,7 @@ object MobWebrtcVideoBridge {
                 decoders.getOrPut(viewId) { newDecoder(viewId) }
             }
         view.setVideoSize(decoder.width, decoder.height)
+        decoder.setCover(view.cover)
     }
 
     internal fun viewDetached(
@@ -119,6 +121,15 @@ object MobWebrtcVideoBridge {
         view: VideoSurfaceLayout,
     ) {
         synchronized(lock) { if (views[viewId] === view) views.remove(viewId) }
+    }
+
+    /** The mounted view's fit changed: the decoder crops (cover) or not. */
+    internal fun coverChanged(
+        viewId: String,
+        view: VideoSurfaceLayout,
+    ) {
+        val decoder = synchronized(lock) { if (views[viewId] === view) decoders[viewId] else null }
+        decoder?.setCover(view.cover)
     }
 
     /**
@@ -156,6 +167,7 @@ internal class VideoDecoder(
     private val viewId: String,
     initialSurface: Surface?,
     predecessorReleased: CountDownLatch?,
+    initialCover: Boolean,
 ) {
     private class Frame(
         val data: ByteArray,
@@ -210,6 +222,7 @@ internal class VideoDecoder(
     private var surface: Surface? = initialSurface
     private var codec: MediaCodec? = null
     private var codecHasSurface = false
+    private var cover = initialCover
     private var sps: ByteArray? = null
     private var pps: ByteArray? = null
     private var waitingForKeyframe = true
@@ -279,6 +292,11 @@ internal class VideoDecoder(
         if (!done.await(2, TimeUnit.SECONDS)) {
             Log.w(TAG, "[mob_webrtc] video $viewId: decoder thread did not apply the surface change within 2 s")
         }
+    }
+
+    /** Any thread. Cover crops the picture to the surface's aspect ratio. */
+    fun setCover(cover: Boolean) {
+        handler.post { onCover(cover) }
     }
 
     /** Any thread. The latch opens once the codec (and its surface) is released. */
@@ -369,6 +387,7 @@ internal class VideoDecoder(
             c.start()
             codec = c
             codecHasSurface = surface != null
+            applyScalingMode()
             sps = newSps
             pps = newPps
             Log.i(
@@ -403,6 +422,30 @@ internal class VideoDecoder(
             Log.w(TAG, "[mob_webrtc] video $viewId: stop: $e")
         }
         c.release()
+    }
+
+    private fun onCover(cover: Boolean) {
+        if (cover == this.cover) return
+        this.cover = cover
+        applyScalingMode()
+    }
+
+    // MediaCodec resets the scaling mode on configure and on output changes,
+    // so this runs after each (and after a surface switch). Callbacks share
+    // this thread, so it lands before the next picture is released.
+    private fun applyScalingMode() {
+        val c = codec ?: return
+        val mode =
+            if (cover) {
+                MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+            } else {
+                MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            }
+        try {
+            c.setVideoScalingMode(mode)
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "[mob_webrtc] video $viewId: setVideoScalingMode: $e")
+        }
     }
 
     private fun fail(
@@ -448,6 +491,7 @@ internal class VideoDecoder(
         if (newSurface != null && codecHasSurface) {
             try {
                 c.setOutputSurface(newSurface)
+                applyScalingMode()
                 return
             } catch (e: IllegalArgumentException) {
                 Log.i(TAG, "[mob_webrtc] video $viewId: setOutputSurface refused ($e), reconfiguring")
@@ -502,6 +546,7 @@ internal class VideoDecoder(
                 format: MediaFormat,
             ) {
                 if (c !== codec) return
+                applyScalingMode()
                 val w = cropped(format, "crop-left", "crop-right", MediaFormat.KEY_WIDTH)
                 val h = cropped(format, "crop-top", "crop-bottom", MediaFormat.KEY_HEIGHT)
                 if (w != width || h != height) {
@@ -698,20 +743,24 @@ fun MobWebrtcVideoView(props: Map<String, Any?>) {
     val viewId = props["view_id"] as? String ?: return
     val w = (props["width"] as? Number)?.toFloat() ?: 320f
     val h = (props["height"] as? Number)?.toFloat() ?: 240f
+    val cover = props["fit"] == "cover"
     // clipToBounds: a SurfaceView otherwise draws past its declared bounds.
     Box(modifier = Modifier.size(w.dp, h.dp).clipToBounds()) {
         key(viewId) {
             AndroidView(
                 factory = { ctx -> VideoSurfaceLayout(ctx, viewId) },
                 modifier = Modifier.fillMaxSize(),
+                update = { it.cover = cover },
             )
         }
     }
 }
 
 /**
- * A black box with the decoder's SurfaceView centred in it at the decoded
- * picture's aspect ratio (scaled to fit).
+ * A black box with the decoder's SurfaceView in it: centred at the decoded
+ * picture's aspect ratio (fit), or with [cover] filling the box while the
+ * decoder crops the picture to it. The surface never outgrows the box: a
+ * SurfaceView's compositor surface isn't cropped by its parents' clipping.
  */
 internal class VideoSurfaceLayout(
     context: Context,
@@ -721,6 +770,17 @@ internal class VideoSurfaceLayout(
     private val surfaceView = SurfaceView(context)
     private var videoWidth = 0
     private var videoHeight = 0
+
+    // Fit "cover": the surface fills the box and the decoder crops the
+    // picture. Read by the bridge when it makes a decoder for this view.
+    @Volatile var cover = false
+        set(value) {
+            if (value == field) return
+            field = value
+            MobWebrtcVideoBridge.coverChanged(viewId, this)
+            requestLayout()
+        }
+
     private var loggedBounds = ""
 
     init {
@@ -758,7 +818,7 @@ internal class VideoSurfaceLayout(
         setMeasuredDimension(boxW, boxH)
         var w = boxW
         var h = boxH
-        if (videoWidth > 0 && videoHeight > 0) {
+        if (!cover && videoWidth > 0 && videoHeight > 0) {
             if (boxW.toLong() * videoHeight > boxH.toLong() * videoWidth) {
                 w = (boxH.toLong() * videoWidth / videoHeight).toInt()
             } else {

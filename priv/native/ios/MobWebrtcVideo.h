@@ -42,6 +42,10 @@ Class MobWebrtcVideoLayerViewClass(void);
 /// Settable: a new id detaches from the old decoder and attaches to the new.
 @property(nonatomic, copy) NSString *viewId;
 
+/// The MobWebrtc.VideoView :fit: @"cover" fills the view (aspect-fill,
+/// cropped); anything else fits the whole picture (aspect-fit, the default).
+@property(nonatomic, copy) NSString *fit;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -250,10 +250,17 @@ defmodule MobWebrtc do
   @doc """
   A `MobWebrtc.VideoView` element showing a remote video track. Options:
   `:id` (atom or string, unique per screen; the same id goes to
-  `MobWebrtc.Video`), `:width`, `:height` (points/dp).
+  `MobWebrtc.Video`), `:width`, `:height` (points/dp), and `:fit`:
+  `:contain` (default; the whole picture, black bands where its aspect ratio
+  differs from the view's) or `:cover` (the picture fills the view, centred,
+  the overflow cropped; never stretched). Raises `ArgumentError` for any
+  other `:fit`.
   """
   @spec video_view(keyword()) :: map()
-  def video_view(opts), do: Mob.UI.native_view(MobWebrtc.VideoView, opts)
+  def video_view(opts) do
+    opts |> Keyword.get(:fit, :contain) |> MobWebrtc.VideoView.fit!()
+    Mob.UI.native_view(MobWebrtc.VideoView, opts)
+  end
 
   @spec close(peer()) :: :ok
   def close(peer), do: GenServer.stop(peer)

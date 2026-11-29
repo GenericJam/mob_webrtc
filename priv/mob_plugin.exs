@@ -154,7 +154,7 @@ end
     %{
       tag: "VideoView",
       atom: :video_view,
-      props: [:id, :width, :height],
+      props: [:id, :width, :height, :fit],
       # Registry key = Elixir module name, dots → underscores (the
       # Mob.Component convention). Android: factory opts into mob_dev's
       # generated registration, qualified with the bridge package.

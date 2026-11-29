@@ -6,7 +6,7 @@
 // archive) hosts the AVSampleBufferDisplayLayer the view id's decoder draws
 // into. The host's bridging header doesn't import plugin headers, so this
 // file reaches the class through the ObjC runtime: +viewWithViewId: by
-// selector, viewId by key.
+// selector, viewId and fit by key.
 import SwiftUI
 
 private func makeVideoView(viewId: String) -> UIView {
@@ -29,6 +29,7 @@ private func makeVideoView(viewId: String) -> UIView {
 
 private struct MobWebrtcVideoRepresentable: UIViewRepresentable {
     let viewId: String
+    let fit: String
 
     func makeUIView(context: Context) -> UIView {
         makeVideoView(viewId: viewId)
@@ -36,6 +37,7 @@ private struct MobWebrtcVideoRepresentable: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         uiView.setValue(viewId, forKey: "viewId")
+        uiView.setValue(fit, forKey: "fit")
     }
 }
 
@@ -50,10 +52,11 @@ public struct MobWebrtcVideoView: View {
         let viewId = props["view_id"] as? String ?? ""
         let width = (props["width"] as? NSNumber)?.doubleValue ?? 320
         let height = (props["height"] as? NSNumber)?.doubleValue ?? 240
+        let fit = props["fit"] as? String ?? "contain"
         if viewId.isEmpty {
             EmptyView()
         } else {
-            MobWebrtcVideoRepresentable(viewId: viewId)
+            MobWebrtcVideoRepresentable(viewId: viewId, fit: fit)
                 .frame(width: width, height: height)
                 .clipped()
         }

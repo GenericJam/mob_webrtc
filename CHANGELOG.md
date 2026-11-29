@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- `MobWebrtc.VideoView` and `MobWebrtc.video_view/1` take `:fit`: `:contain`
+  (the default, aspect-fit as before) or `:cover` (aspect-fill: the picture
+  fills the view, centred, the overflow cropped). A changed `:fit` applies
+  without remounting the decoder. Any other value raises `ArgumentError`.
+
 ## [0.1.0] - 2026-11-28
 
 First release. Needs mob_dev 0.7.33 or later in the host app (`cpp_archive`
