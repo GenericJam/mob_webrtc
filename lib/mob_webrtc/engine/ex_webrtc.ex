@@ -20,9 +20,55 @@ defmodule MobWebrtc.Engine.ExWebRTC do
     with {:ok, key_cert} <- MobWebrtc.KeyCert.get() do
       opts
       |> Keyword.take([:ice_servers])
+      |> Keyword.update(:ice_servers, [], &one_udp_turn_per_host/1)
       |> Keyword.put(:key_cert, key_cert)
       |> put_video_codecs(opts[:video_codec])
       |> PeerConnection.start_link()
+    end
+  end
+
+  @doc """
+  Drops every UDP TURN URL after the first for the same host (Cloudflare lists
+  `:3478` and `:443`). ex_ice allocates on each UDP TURN server from the same
+  socket but hands every TURN packet arriving on that socket to the first
+  relay candidate there, so a packet from the second server reaches the first
+  server's `ExTURN.Client`, which raises `FunctionClauseError` and takes the
+  peer connection down (ex_ice 0.16.1, ex_turn 0.2.3; fixed upstream by
+  elixir-webrtc/ex_ice#116).
+
+  A URL counts only when ex_turn would allocate on it: `ExSTUN.URI` parses it
+  as `turn:` with `transport: :udp` (so `?transport=udp` spelled out). URLs it
+  would skip, such as `turn:host:3478` with no transport, are kept and never
+  take a host's place. Pure.
+  """
+  @spec one_udp_turn_per_host([map()]) :: [map()]
+  def one_udp_turn_per_host(servers) do
+    {servers, _seen} =
+      Enum.flat_map_reduce(servers, MapSet.new(), fn server, seen ->
+        {urls, seen} = Enum.flat_map_reduce(List.wrap(server.urls), seen, &keep_url/2)
+
+        case {server.urls, urls} do
+          {_, []} -> {[], seen}
+          {single, [single]} when is_binary(single) -> {[server], seen}
+          {_, urls} -> {[%{server | urls: urls}], seen}
+        end
+      end)
+
+    servers
+  end
+
+  defp keep_url(url, seen) do
+    case udp_turn_host(url) do
+      nil -> {[url], seen}
+      host -> if MapSet.member?(seen, host), do: {[], seen}, else: {[url], MapSet.put(seen, host)}
+    end
+  end
+
+  # The same test ExTURN.Client.new/3 applies before allocating.
+  defp udp_turn_host(url) do
+    case ExSTUN.URI.parse(url) do
+      {:ok, %ExSTUN.URI{scheme: :turn, transport: :udp, host: host}} -> String.downcase(host)
+      _other -> nil
     end
   end
 

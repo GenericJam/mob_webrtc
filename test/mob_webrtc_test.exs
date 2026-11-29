@@ -288,6 +288,56 @@ defmodule MobWebrtcTest do
     end
   end
 
+  describe "Engine.ExWebRTC.one_udp_turn_per_host/1" do
+    alias MobWebrtc.Engine.ExWebRTC, as: Engine
+
+    test "keeps the first UDP TURN URL per host and every STUN, TCP and TLS URL" do
+      cloudflare = [
+        %{urls: ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:443"]},
+        %{
+          urls: [
+            "turn:turn.cloudflare.com:3478?transport=udp",
+            "turn:turn.cloudflare.com:3478?transport=tcp",
+            "turns:turn.cloudflare.com:5349?transport=tcp",
+            "turn:turn.cloudflare.com:443?transport=udp",
+            "turn:turn.cloudflare.com:80?transport=tcp",
+            "turns:turn.cloudflare.com:443?transport=tcp"
+          ],
+          username: "u",
+          credential: "c"
+        }
+      ]
+
+      assert [stun, turn] = Engine.one_udp_turn_per_host(cloudflare)
+      assert stun == hd(cloudflare)
+      assert turn.username == "u"
+
+      assert turn.urls == [
+               "turn:turn.cloudflare.com:3478?transport=udp",
+               "turn:turn.cloudflare.com:3478?transport=tcp",
+               "turns:turn.cloudflare.com:5349?transport=tcp",
+               "turn:turn.cloudflare.com:80?transport=tcp",
+               "turns:turn.cloudflare.com:443?transport=tcp"
+             ]
+    end
+
+    test "only URLs ex_turn would allocate on take a host's place; other hosts stay" do
+      servers = [
+        # ExSTUN parses no transport as nil, which ex_turn won't use: kept, takes no place
+        %{urls: "turn:a.example:3478", username: "u", credential: "c"},
+        %{urls: "turn:A.example:53?transport=udp", username: "u", credential: "c"},
+        %{urls: ["turn:a.example:443?transport=udp"], username: "u", credential: "c"},
+        %{urls: ["turn:b.example:3478?transport=udp"], username: "u", credential: "c"}
+      ]
+
+      assert Engine.one_udp_turn_per_host(servers) == [
+               %{urls: "turn:a.example:3478", username: "u", credential: "c"},
+               %{urls: "turn:A.example:53?transport=udp", username: "u", credential: "c"},
+               %{urls: ["turn:b.example:3478?transport=udp"], username: "u", credential: "c"}
+             ]
+    end
+  end
+
   describe "ex_webrtc engine events" do
     alias ExRTCP.Packet.PayloadFeedback.PLI
     alias MobWebrtc.Engine.ExWebRTC, as: Engine
