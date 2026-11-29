@@ -321,16 +321,19 @@ defmodule MobWebrtcTest do
              ]
     end
 
-    test "a URL without a transport is UDP, a duplicate across servers is dropped, other hosts stay" do
+    test "only URLs ex_turn would allocate on take a host's place; other hosts stay" do
       servers = [
+        # ExSTUN parses no transport as nil, which ex_turn won't use: kept, takes no place
         %{urls: "turn:a.example:3478", username: "u", credential: "c"},
         %{urls: "turn:A.example:53?transport=udp", username: "u", credential: "c"},
-        %{urls: ["turn:b.example:3478"], username: "u", credential: "c"}
+        %{urls: ["turn:a.example:443?transport=udp"], username: "u", credential: "c"},
+        %{urls: ["turn:b.example:3478?transport=udp"], username: "u", credential: "c"}
       ]
 
       assert Engine.one_udp_turn_per_host(servers) == [
                %{urls: "turn:a.example:3478", username: "u", credential: "c"},
-               %{urls: ["turn:b.example:3478"], username: "u", credential: "c"}
+               %{urls: "turn:A.example:53?transport=udp", username: "u", credential: "c"},
+               %{urls: ["turn:b.example:3478?transport=udp"], username: "u", credential: "c"}
              ]
     end
   end

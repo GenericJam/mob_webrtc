@@ -33,7 +33,13 @@ defmodule MobWebrtc.Engine.ExWebRTC do
   socket but hands every TURN packet arriving on that socket to the first
   relay candidate there, so a packet from the second server reaches the first
   server's `ExTURN.Client`, which raises `FunctionClauseError` and takes the
-  peer connection down (ex_ice 0.16.1, ex_turn 0.2.3). Pure.
+  peer connection down (ex_ice 0.16.1, ex_turn 0.2.3; fixed upstream by
+  elixir-webrtc/ex_ice#116).
+
+  A URL counts only when ex_turn would allocate on it: `ExSTUN.URI` parses it
+  as `turn:` with `transport: :udp` (so `?transport=udp` spelled out). URLs it
+  would skip, such as `turn:host:3478` with no transport, are kept and never
+  take a host's place. Pure.
   """
   @spec one_udp_turn_per_host([map()]) :: [map()]
   def one_udp_turn_per_host(servers) do
@@ -58,14 +64,11 @@ defmodule MobWebrtc.Engine.ExWebRTC do
     end
   end
 
-  # Compiled at runtime: a compile-time ~r literal breaks on OTP 28.
+  # The same test ExTURN.Client.new/3 applies before allocating.
   defp udp_turn_host(url) do
-    regex = Regex.compile!("^turn:(\\[[^\\]]+\\]|[^:?]+)(?::\\d+)?(?:\\?transport=(\\w+))?$", "i")
-
-    case Regex.run(regex, url) do
-      [_, host] -> String.downcase(host)
-      [_, host, transport] -> if String.downcase(transport) == "udp", do: String.downcase(host)
-      nil -> nil
+    case ExSTUN.URI.parse(url) do
+      {:ok, %ExSTUN.URI{scheme: :turn, transport: :udp, host: host}} -> String.downcase(host)
+      _other -> nil
     end
   end
 
