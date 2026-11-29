@@ -20,9 +20,52 @@ defmodule MobWebrtc.Engine.ExWebRTC do
     with {:ok, key_cert} <- MobWebrtc.KeyCert.get() do
       opts
       |> Keyword.take([:ice_servers])
+      |> Keyword.update(:ice_servers, [], &one_udp_turn_per_host/1)
       |> Keyword.put(:key_cert, key_cert)
       |> put_video_codecs(opts[:video_codec])
       |> PeerConnection.start_link()
+    end
+  end
+
+  @doc """
+  Drops every UDP TURN URL after the first for the same host (Cloudflare lists
+  `:3478` and `:443`). ex_ice allocates on each UDP TURN server from the same
+  socket but hands every TURN packet arriving on that socket to the first
+  relay candidate there, so a packet from the second server reaches the first
+  server's `ExTURN.Client`, which raises `FunctionClauseError` and takes the
+  peer connection down (ex_ice 0.16.1, ex_turn 0.2.3). Pure.
+  """
+  @spec one_udp_turn_per_host([map()]) :: [map()]
+  def one_udp_turn_per_host(servers) do
+    {servers, _seen} =
+      Enum.flat_map_reduce(servers, MapSet.new(), fn server, seen ->
+        {urls, seen} = Enum.flat_map_reduce(List.wrap(server.urls), seen, &keep_url/2)
+
+        case {server.urls, urls} do
+          {_, []} -> {[], seen}
+          {single, [single]} when is_binary(single) -> {[server], seen}
+          {_, urls} -> {[%{server | urls: urls}], seen}
+        end
+      end)
+
+    servers
+  end
+
+  defp keep_url(url, seen) do
+    case udp_turn_host(url) do
+      nil -> {[url], seen}
+      host -> if MapSet.member?(seen, host), do: {[], seen}, else: {[url], MapSet.put(seen, host)}
+    end
+  end
+
+  # Compiled at runtime: a compile-time ~r literal breaks on OTP 28.
+  defp udp_turn_host(url) do
+    regex = Regex.compile!("^turn:(\\[[^\\]]+\\]|[^:?]+)(?::\\d+)?(?:\\?transport=(\\w+))?$", "i")
+
+    case Regex.run(regex, url) do
+      [_, host] -> String.downcase(host)
+      [_, host, transport] -> if String.downcase(transport) == "udp", do: String.downcase(host)
+      nil -> nil
     end
   end
 

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- A peer keeps only the first UDP TURN URL for each host (Cloudflare's TURN
+  credentials list `:3478` and `:443`). ex_ice 0.16.1 allocates on every UDP
+  TURN server from the same socket but hands each TURN packet to the first
+  relay candidate on that socket, so a packet from the second server crashed
+  the first server's client (`ExTURN.Client` `FunctionClauseError`) and the
+  peer connection with it.
+
 ## [0.1.1] - 2026-11-29
 
 - `MobWebrtc.VideoView` and `MobWebrtc.video_view/1` take `:fit`: `:contain`
