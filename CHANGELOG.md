@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-29
+
 - `MobWebrtc.VideoView` and `MobWebrtc.video_view/1` take `:fit`: `:contain`
   (the default, aspect-fit as before) or `:cover` (aspect-fill: the picture
   fills the view, centred, the overflow cropped). A changed `:fit` applies
