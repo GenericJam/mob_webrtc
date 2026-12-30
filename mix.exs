@@ -25,6 +25,16 @@ defmodule MobWebrtc.MixProject do
     [
       {:mob, "~> 0.9"},
       {:ex_webrtc, "~> 0.18"},
+      # TEMPORARY: ex_ice master for elixir-webrtc/ex_ice#116 (TURN packets
+      # reach the relay candidate of the server that sent them, so two UDP
+      # TURN URLs for one host no longer crash the peer connection). Hex has
+      # nothing newer than 0.16.1, and a git dep blocks `mix hex.publish`:
+      # replace this with the first Hex release of ex_ice after 0.16.1 before
+      # releasing.
+      {:ex_ice,
+       github: "elixir-webrtc/ex_ice",
+       ref: "79b23bfc1173e1fac45103255a3c31a380c2f7fb",
+       override: true},
       # Data channels: ex_webrtc compiles its SCTP transport only when ExSCTP
       # is loadable at its compile time, so this dep turns them on.
       {:ex_sctp, "~> 0.1.3"},

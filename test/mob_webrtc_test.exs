@@ -288,56 +288,6 @@ defmodule MobWebrtcTest do
     end
   end
 
-  describe "Engine.ExWebRTC.one_udp_turn_per_host/1" do
-    alias MobWebrtc.Engine.ExWebRTC, as: Engine
-
-    test "keeps the first UDP TURN URL per host and every STUN, TCP and TLS URL" do
-      cloudflare = [
-        %{urls: ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:443"]},
-        %{
-          urls: [
-            "turn:turn.cloudflare.com:3478?transport=udp",
-            "turn:turn.cloudflare.com:3478?transport=tcp",
-            "turns:turn.cloudflare.com:5349?transport=tcp",
-            "turn:turn.cloudflare.com:443?transport=udp",
-            "turn:turn.cloudflare.com:80?transport=tcp",
-            "turns:turn.cloudflare.com:443?transport=tcp"
-          ],
-          username: "u",
-          credential: "c"
-        }
-      ]
-
-      assert [stun, turn] = Engine.one_udp_turn_per_host(cloudflare)
-      assert stun == hd(cloudflare)
-      assert turn.username == "u"
-
-      assert turn.urls == [
-               "turn:turn.cloudflare.com:3478?transport=udp",
-               "turn:turn.cloudflare.com:3478?transport=tcp",
-               "turns:turn.cloudflare.com:5349?transport=tcp",
-               "turn:turn.cloudflare.com:80?transport=tcp",
-               "turns:turn.cloudflare.com:443?transport=tcp"
-             ]
-    end
-
-    test "only URLs ex_turn would allocate on take a host's place; other hosts stay" do
-      servers = [
-        # ExSTUN parses no transport as nil, which ex_turn won't use: kept, takes no place
-        %{urls: "turn:a.example:3478", username: "u", credential: "c"},
-        %{urls: "turn:A.example:53?transport=udp", username: "u", credential: "c"},
-        %{urls: ["turn:a.example:443?transport=udp"], username: "u", credential: "c"},
-        %{urls: ["turn:b.example:3478?transport=udp"], username: "u", credential: "c"}
-      ]
-
-      assert Engine.one_udp_turn_per_host(servers) == [
-               %{urls: "turn:a.example:3478", username: "u", credential: "c"},
-               %{urls: "turn:A.example:53?transport=udp", username: "u", credential: "c"},
-               %{urls: ["turn:b.example:3478?transport=udp"], username: "u", credential: "c"}
-             ]
-    end
-  end
-
   describe "ex_webrtc engine events" do
     alias ExRTCP.Packet.PayloadFeedback.PLI
     alias MobWebrtc.Engine.ExWebRTC, as: Engine
@@ -484,6 +434,120 @@ defmodule MobWebrtcTest do
 
       assert_receive {:mob_webrtc, ^host, {:rtp, _, _, %ExRTP.Packet{payload: <<4, 5, 6>>}}},
                      5_000
+    end
+
+    # Cloudflare's credentials list UDP TURN on :3478 and :443 of one host.
+    # ex_ice allocates on both from each host socket; up to 0.16.1 it handed
+    # every TURN packet on a socket to the first relay candidate there, whose
+    # ExTURN.Client raised FunctionClauseError on the other server's packet
+    # and took the peer down (fixed by elixir-webrtc/ex_ice#116).
+    test "two UDP TURN servers on one host both relay, and a packet from either keeps the peer up" do
+      turn_a = start_fake_turn(40_000)
+      turn_b = start_fake_turn(41_000)
+
+      ice_servers = [
+        %{
+          urls: for(turn <- [turn_a, turn_b], do: "turn:127.0.0.1:#{turn.port}?transport=udp"),
+          username: "user",
+          credential: "pass"
+        }
+      ]
+
+      {:ok, peer} =
+        MobWebrtc.start_peer(engine: MobWebrtc.Engine.ExWebRTC, ice_servers: ice_servers)
+
+      peer_ref = Process.monitor(peer)
+      {:ok, _track} = MobWebrtc.add_track(peer, :audio)
+      {:ok, offer} = MobWebrtc.create_offer(peer)
+      :ok = MobWebrtc.set_local_description(peer, offer)
+
+      assert_receive {:mob_webrtc, ^peer, {:ice_gathering_state, :complete}}, 5_000
+      {:ok, %{"sdp" => sdp}} = MobWebrtc.local_description(peer)
+
+      relay_ports =
+        for [_, port] <- Regex.scan(~r/ (\d+) typ relay/, sdp), do: String.to_integer(port)
+
+      assert Enum.any?(relay_ports, &(&1 in 40_000..40_999))
+      assert Enum.any?(relay_ports, &(&1 in 41_000..41_999))
+
+      # A data indication from each server to every socket allocated on it.
+      for turn <- [turn_a, turn_b], do: send(turn.pid, :indicate)
+
+      refute_receive {:DOWN, ^peer_ref, :process, ^peer, _reason}, 1_000
+    end
+  end
+
+  # A UDP TURN server on 127.0.0.1 that knows enough RFC 5766 for ex_turn's
+  # client: a 401 with realm and nonce, then an allocation relayed at
+  # `relay_base` + n. `:indicate` sends a Data indication to every client it
+  # allocated for, as a server does when a peer sends to the relayed address.
+  defp start_fake_turn(relay_base) do
+    test = self()
+
+    pid =
+      spawn_link(fn ->
+        {:ok, socket} = :gen_udp.open(0, [:binary, ip: {127, 0, 0, 1}, active: true])
+        {:ok, port} = :inet.port(socket)
+        send(test, {:fake_turn, self(), port})
+        fake_turn_loop(socket, relay_base, [])
+      end)
+
+    assert_receive {:fake_turn, ^pid, port}
+    %{pid: pid, port: port}
+  end
+
+  defp fake_turn_loop(socket, relay_base, clients) do
+    receive do
+      {:udp, ^socket, ip, port, packet} ->
+        case ExSTUN.Message.decode(packet) do
+          {:ok, %ExSTUN.Message{type: %ExSTUN.Message.Type{method: :allocate}} = req} ->
+            {reply, clients} = fake_turn_allocate(req, {ip, port}, relay_base, clients)
+            :ok = :gen_udp.send(socket, ip, port, ExSTUN.Message.encode(reply))
+            fake_turn_loop(socket, relay_base, clients)
+
+          _other ->
+            fake_turn_loop(socket, relay_base, clients)
+        end
+
+      :indicate ->
+        indication =
+          %ExSTUN.Message.Type{class: :indication, method: :data}
+          |> ExSTUN.Message.new([
+            %ExTURN.Attribute.XORPeerAddress{address: {127, 0, 0, 1}, port: 9},
+            %ExTURN.Attribute.Data{value: "hello"}
+          ])
+          |> ExSTUN.Message.encode()
+
+        for {ip, port} <- clients, do: :ok = :gen_udp.send(socket, ip, port, indication)
+        fake_turn_loop(socket, relay_base, clients)
+    end
+  end
+
+  defp fake_turn_allocate(req, {ip, port} = client, relay_base, clients) do
+    alias ExSTUN.Message
+    alias ExSTUN.Message.Attribute.{ErrorCode, Nonce, Realm, Username, XORMappedAddress}
+    alias ExSTUN.Message.Type
+    alias ExTURN.Attribute.{Lifetime, XORRelayedAddress}
+
+    case Message.get_attribute(req, Username) do
+      nil ->
+        {Message.new(req.transaction_id, %Type{class: :error_response, method: :allocate}, [
+           %ErrorCode{code: 401},
+           %Realm{value: "fake"},
+           %Nonce{value: "nonce"}
+         ]), clients}
+
+      {:ok, _username} ->
+        reply =
+          req.transaction_id
+          |> Message.new(%Type{class: :success_response, method: :allocate}, [
+            %XORRelayedAddress{address: {127, 0, 0, 1}, port: relay_base + length(clients)},
+            %Lifetime{value: 600},
+            %XORMappedAddress{address: ip, port: port}
+          ])
+          |> Message.with_integrity(Message.lt_key("user", "pass", "fake"))
+
+        {reply, [client | clients]}
     end
   end
 

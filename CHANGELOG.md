@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- Needs ex_ice with elixir-webrtc/ex_ice#116, which delivers each TURN packet
+  to the relay candidate of the server that sent it. A peer now keeps every
+  UDP TURN URL you pass, so with Cloudflare's credentials it allocates on both
+  `:3478` and `:443` and still relays on networks that block `:3478`.
+  0.1.2 kept only the first UDP TURN URL per host to avoid the crash.
+- From the same ex_ice: a peer whose TURN allocation has failed drops packets
+  sent through it instead of crashing (ex_ice#115), and a peer whose remote
+  side moves to a new address after connecting (NAT rebinding) no longer
+  crashes; as the answering side it follows a browser peer to the new address
+  (ex_ice#117).
+
 ## [0.1.2] - 2026-11-29
 
 - A peer keeps only the first UDP TURN URL for each host (Cloudflare's TURN
